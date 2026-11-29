@@ -552,6 +552,10 @@ def train(
     else:
         LOGGER.info(f"DDP disabled")
 
+    # output prep
+    checkpoint_dir = _prepare_checkpoint_dir(config) if _is_main_process() else None
+    _write_reproducibility_config(checkpoint_dir, config)
+
     # cuda info
     LOGGER.info(f"CUDA available: {torch.cuda.is_available()}")
     LOGGER.info(f"CUDA device count: {torch.cuda.device_count()}")
@@ -690,14 +694,11 @@ def train(
             checkpoint_wandb_info = _wandb_info_from_checkpoint(config.training['resume_from_checkpoint'])
 
     LOGGER.info("checkpoint_wandb_info: " + str(checkpoint_wandb_info))
-
-    checkpoint_dir = _prepare_checkpoint_dir(config) if _is_main_process() else None
-    _write_reproducibility_config(checkpoint_dir, config)
-    _ddp_barrier()
-
+    
     #
     # Training loop
     #
+    _ddp_barrier()
 
     # Housekeeping
     run = init_wandb(config, checkpoint_wandb_info) if _is_main_process() else None

@@ -116,6 +116,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         LOGGER.info(f"created physics model Linear, num_channels={self.num_channels}, num_targets={self.num_targets}, apply_scalers={self.scalers}, shape_noise_std={self.shape_noise_std}")
         LOGGER.debug(f"spins={self.channel_spins}")
 
+
     def set_small_scale_smoothing_scales(self):
 
         from nestconv import NestConv
@@ -123,20 +124,17 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         self.small_scale_smoothers = nn.ModuleList([None] * self.num_channels)
 
         def get_smoother(fwhm_mpc, z_med, channel_id):
-            filename = f"small_scale_smoother_channel{channel_id:02d}.h5"
-            if os.path.exists(filename):
-                smoother = NestConv(filename=filename, weighted=True)
-            else:
-                sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
-                smoother = NestConv(nside=self.nside, 
-                                    pixel_ids=self.indices_pixels, 
-                                    sigma=np.radians(sigma_arcmin/60), 
-                                    weighted=True, 
-                                    dtype=torch.float32, 
-                                    device=self.device,
-                                    filename=filename)
-                LOGGER.info(f"small scale smoother for lensing shear channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
-            LOGGER.info(f"smoother plan sample {channel_id}: \n" + smoother.plan.summary())
+            
+            sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
+            smoother = NestConv(nside=self.nside, 
+                                pixel_ids=self.indices_pixels, 
+                                sigma=np.radians(sigma_arcmin/60), 
+                                weighted=True, 
+                                dtype=torch.float32, 
+                                device=self.device)
+            LOGGER.info(f"small scale smoother for lensing shear channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
+            LOGGER.info(f"smoother plan channel {channel_id}: \n" + smoother.plan.summary())
+
             return smoother
 
         # six WL bins shear
@@ -407,7 +405,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         if self.small_scale_selection is not None:
             for j in range(self.num_channels):
-                print(f'{j} inputs shape={inputs[j].shape} dtype={inputs[j].dtype} weights shape={weights[j].shape} dtype={weights[j].dtype}')
+                # print(f'{j} inputs shape={inputs[j].shape} dtype={inputs[j].dtype} weights shape={weights[j].shape} dtype={weights[j].dtype}')
                 m_small, w_small = self.small_scale_smoothers[j](inputs[j], weights[j])
                 inputs_smoothed[j] = m_small
 
