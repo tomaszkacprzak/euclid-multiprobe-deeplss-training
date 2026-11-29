@@ -118,46 +118,40 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def set_small_scale_smoothing_scales(self):
 
-        from nestconv import nestconv
+        from nestconv import NestConv
 
         self.small_scale_smoothers = nn.ModuleList([None] * self.num_channels)
-        # Channels with identical scale cuts share the same sparse geometry.
-        smoothers = {}
 
-        def get_smoother(sigma_arcmin, channel_id):
-
-            cache_file=f"small_scale_smoother_channel{channel_id:02d}.pkl"
-            if os.path.exists(cache_file):
-                return nestconv(verbosity=1,
-                                cache_file=cache_file)
+        def get_smoother(fwhm_mpc, z_med, channel_id):
+            filename = f"small_scale_smoother_channel{channel_id:02d}.h5"
+            if os.path.exists(filename):
+                smoother = NestConv(filename=filename, weighted=True)
             else:
-                return nestconv(nside=self.nside, 
-                                pixel_ids=self.indices_pixels, 
-                                sigma=np.radians(sigma_arcmin / 60.), 
-                                weighted=True, 
-                                verbosity=1,
-                                cache_file=cache_file)
-            
+                sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
+                smoother = NestConv(nside=self.nside, 
+                                    pixel_ids=self.indices_pixels, 
+                                    sigma=np.radians(sigma_arcmin/60), 
+                                    weighted=True, 
+                                    dtype=torch.float32, 
+                                    device=self.device,
+                                    filename=filename)
+                LOGGER.info(f"small scale smoother for lensing shear channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
+            LOGGER.info(f"smoother plan sample {channel_id}: \n" + smoother.plan.summary())
+            return smoother
 
         # six WL bins shear
         fwhm_mpc = self.small_scale_selection['WL']
         for i in range(6): 
             j = i + 0
             z_med = self.z_med_wl[i]
-            sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
-            self.small_scale_smoothers[j] = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_arcmin/60), weighted=True, dtype=torch.float32, device=self.device)
-            LOGGER.info(f"small scale smoother for lensing shear channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
-            LOGGER.info(self.small_scale_smoothers[j].plan.summary())
+            self.small_scale_smoothers[j] = get_smoother(fwhm_mpc, z_med, j)
 
         # six WL bins source clustering
         fwhm_mpc = self.small_scale_selection['GC']
         for i in range(6): 
             j = i + 6
             z_med = self.z_med_wl[i]
-            sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
-            self.small_scale_smoothers[j] = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_arcmin/60.), weighted=True, dtype=torch.float32, device=self.device)
-            LOGGER.info(f"small scale smoother for source clustering channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
-            LOGGER.info(self.small_scale_smoothers[j].plan.summary())
+            self.small_scale_smoothers[j] = get_smoother(fwhm_mpc, z_med, j)
 
 
         # six GC bins galaxy clustering
@@ -165,23 +159,25 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         for i in range(6): 
             j = i + 12
             z_med = self.z_med_gc[i]
-            sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
-            self.small_scale_smoothers[j] = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_arcmin/60.), weighted=True, dtype=torch.float32, device=self.device)
-            LOGGER.info(f"small scale smoother for galaxy clustering channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
-            LOGGER.info(self.small_scale_smoothers[j].plan.summary())
+            self.small_scale_smoothers[j] = get_smoother(fwhm_mpc, z_med, j)
 
 
     def set_large_scale_smoothing_scales(self):
 
         from nestconv import NestConv
         
-        self.large_scale_smoothers = nn.ModuleList([None] * self.num_channels)
+        self.large_scale_smoothers = [None] * self.num_channels
 
-        fwhm_deg = self.large_scale_selection
-        sigma_deg = fwhm_deg/2.355
-        weighted_smoothing = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_deg), weighted=True, dtype=torch.float32, device=self.device)
-        LOGGER.info(weighted_smoothing.plan.summary())
+        filename = f"large_scale_smoother.h5"
 
+        if not os.path.exists(filename):
+            fwhm_deg = self.large_scale_selection
+            sigma_deg = fwhm_deg/2.355
+            weighted_smoothing = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_deg), weighted=True, dtype=torch.float32, device=self.device)
+        else:
+            weighted_smoothing = NestConv(filename=filename, weighted=True)
+        
+        LOGGER.info("smoother plan large scales: \n" + weighted_smoothing.plan.summary())
         # same smoother for all channels
         for j in range(self.num_channels): 
             self.large_scale_smoothers[j] = weighted_smoothing
