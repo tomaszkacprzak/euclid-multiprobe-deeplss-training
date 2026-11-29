@@ -126,11 +126,9 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
             j = i + 0
             z_med = self.z_med_wl[i]
             sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
-            sigma_deg = sigma_arcmin/60.
-            
-            self.small_scale_smoothers[j] = nestconv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_deg), weighted=True, verbosity=1)
+            self.small_scale_smoothers[j] = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_arcmin/60), weighted=True, dtype=torch.float32, device=self.device)
             LOGGER.info(f"small scale smoother for lensing shear channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
-            self.small_scale_smoothers[j].stage_info()
+            LOGGER.info(self.small_scale_smoothers[j].plan.summary())
 
         # six WL bins source clustering
         fwhm_mpc = self.small_scale_selection['GC']
@@ -138,9 +136,9 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
             j = i + 6
             z_med = self.z_med_wl[i]
             sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
-            self.small_scale_smoothers[j] = nestconv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_arcmin/60.), weighted=False, verbosity=1)
+            self.small_scale_smoothers[j] = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_arcmin/60.), weighted=True, dtype=torch.float32, device=self.device)
             LOGGER.info(f"small scale smoother for source clustering channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
-            self.small_scale_smoothers[j].stage_info()
+            LOGGER.info(self.small_scale_smoothers[j].plan.summary())
 
 
         # six GC bins galaxy clustering
@@ -149,30 +147,25 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
             j = i + 12
             z_med = self.z_med_gc[i]
             sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
-            self.small_scale_smoothers[j] = nestconv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_arcmin/60.), weighted=False, verbosity=1)
+            self.small_scale_smoothers[j] = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_arcmin/60.), weighted=True, dtype=torch.float32, device=self.device)
             LOGGER.info(f"small scale smoother for galaxy clustering channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
-            self.small_scale_smoothers[j].stage_info()
+            LOGGER.info(self.small_scale_smoothers[j].plan.summary())
 
 
     def set_large_scale_smoothing_scales(self):
 
-        from nestconv import nestconv
+        from nestconv import NestConv
         
         self.large_scale_smoothers = [None] * self.num_channels
 
         fwhm_deg = self.large_scale_selection
         sigma_deg = fwhm_deg/2.355
-        weighted_smoothing = nestconv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_deg), weighted=True, verbosity=1)
-        weighted_smoothing.stage_info()
-        regular_smoothing = nestconv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_deg), weighted=False, verbosity=1)
-        regular_smoothing.stage_info()
+        weighted_smoothing = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_deg), weighted=True, dtype=torch.float32, device=self.device)
+        LOGGER.info(weighted_smoothing.plan.summary())
 
-        # lensing weighted smoothing
-        for j in range(6): 
+        # same smoother for all channels
+        for j in range(self.num_channels): 
             self.large_scale_smoothers[j] = weighted_smoothing
-
-        for j in range(6, 12): 
-            self.large_scale_smoothers[j] = regular_smoothing
 
 
     def set_scalers(self):
