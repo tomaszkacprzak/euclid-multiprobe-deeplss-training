@@ -195,7 +195,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
     def set_scalers(self):
 
         shift_channels = 0.
-        scale_channels = torch.tensor([1.]*6 + [1./100000.]*6 + [1./10000.]*6, device=self.device)
+        scale_channels = torch.tensor([1.]*6 + [1./100.]*6 + [1./100.]*6, device=self.device)
 
         list_min = torch.tensor([self.priors[p][0] for p in self.params], device=self.device, dtype=torch.float32)
         list_max = torch.tensor([self.priors[p][1] for p in self.params], device=self.device, dtype=torch.float32)
@@ -295,14 +295,6 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         # split into lensing, IA, and galaxy clustering maps
         gg1, gg2, ga1, ga2, ds, dg = maps.unbind(dim=-1)
-
-        for i in range(6):
-            print(f'gg1[{i}].shape {gg1[:,:,i].shape} gg1[{i}].nnz {(gg1[:,:,i]!=0).sum()}')
-            print(f'gg2[{i}].shape {gg2[:,:,i].shape} gg2[{i}].nnz {(gg2[:,:,i]!=0).sum()}')
-            print(f'ga1[{i}].shape {ga1[:,:,i].shape} ga1[{i}].nnz {(ga1[:,:,i]!=0).sum()}')
-            print(f'ga2[{i}].shape {ga2[:,:,i].shape} ga2[{i}].nnz {(ga2[:,:,i]!=0).sum()}')
-            print(f'ds[{i}].shape  {ds[:,:,i].shape}  ds[{i}].nnz  {(ds[:,:,i]!=0).sum()}')
-            print(f'dg[{i}].shape  {dg[:,:,i].shape}  dg[{i}].nnz  {(dg[:,:,i]!=0).sum()}')
 
         # get onthefly parameters
         onthefly_params = self.select_onthefly_parameters(hard_params.shape[0], id_cosmo)
@@ -436,7 +428,6 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         # # set the zero-weight pixel back to zero
         for i in range(len(inputs_smoothed)):
-            print(f"weight {weights[i].shape} num nonzero weights {(weights[i]!=0).sum()}")
             inputs_smoothed[i] = torch.where(weights[i] == 0, 0, inputs_smoothed[i])
        
         return inputs_smoothed
@@ -448,8 +439,8 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         if self.smoothing:
             inputs = self.apply_smoothing(inputs, weights)
 
-        # if self.scalers:
-        #     inputs, targets = self.apply_scalers(inputs, targets)
+        if self.scalers:
+            inputs, targets = self.apply_scalers(inputs, targets)
 
         return inputs, targets
 
