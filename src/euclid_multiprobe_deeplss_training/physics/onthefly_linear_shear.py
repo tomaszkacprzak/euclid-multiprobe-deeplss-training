@@ -9,7 +9,6 @@ Created June 2026
 Author: Tomasz Kacprzak
 """
 # from tkinter import E
-import os
 import warnings
 import numpy as np
 import healpy as hp
@@ -22,6 +21,7 @@ from torch.utils.data import DataLoader
 from euclid_multiprobe_deeplss_training.utils import logger
 from euclid_multiprobe_deeplss_training.utils.distances import smoothing_sigma
 from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
+from euclid_multiprobe_deeplss_training.physics.smoothers import load_smoother
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -66,6 +66,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
                  indices_pixels=None, 
                  small_scale_selection=None, 
                  large_scale_selection=None, 
+                 smoothers_dir=None,
                  **kwargs):
 
         super().__init__()
@@ -74,6 +75,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         self.conf = conf
         self.seed = seed
         self.device = device
+        self.smoothers_dir = smoothers_dir
 
         # basics and dimensions
         self.nside = nside
@@ -119,19 +121,17 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def set_small_scale_smoothing_scales(self):
 
-        from nestconv import NestConv
-
         self.small_scale_smoothers = nn.ModuleList([None] * self.num_channels)
 
         def get_smoother(fwhm_mpc, z_med, channel_id):
             
             sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
-            smoother = NestConv(nside=self.nside, 
-                                pixel_ids=self.indices_pixels, 
-                                sigma=np.radians(sigma_arcmin/60), 
-                                weighted=True, 
-                                dtype=torch.float32, 
-                                device=self.device)
+            smoother = load_smoother(cache_dir=self.smoothers_dir,
+                                     name=f"small_scale_smoother_channel{channel_id:02d}",
+                                     nside=self.nside,
+                                     pixel_ids=self.indices_pixels,
+                                     sigma=np.radians(sigma_arcmin/60),
+                                     device=self.device)
             LOGGER.info(f"small scale smoother for lensing shear channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
             LOGGER.info(f"smoother plan channel {channel_id}: \n" + smoother.plan.summary())
 
@@ -162,18 +162,15 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def set_large_scale_smoothing_scales(self):
 
-        from nestconv import NestConv
-        
         self.large_scale_smoothers = [None] * self.num_channels
 
-        filename = f"large_scale_smoother.h5"
-
-        if not os.path.exists(filename):
-            fwhm_deg = self.large_scale_selection
-            sigma_deg = fwhm_deg/2.355
-            weighted_smoothing = NestConv(nside=self.nside, pixel_ids=self.indices_pixels, sigma=np.radians(sigma_deg), weighted=True, dtype=torch.float32, device=self.device)
-        else:
-            weighted_smoothing = NestConv(filename=filename, weighted=True)
+        sigma_deg = self.large_scale_selection/2.355
+        weighted_smoothing = load_smoother(cache_dir=self.smoothers_dir,
+                                          name="large_scale_smoother",
+                                          nside=self.nside,
+                                          pixel_ids=self.indices_pixels,
+                                          sigma=np.radians(sigma_deg),
+                                          device=self.device)
         
         LOGGER.info("smoother plan large scales: \n" + weighted_smoothing.plan.summary())
         # same smoother for all channels

@@ -366,7 +366,7 @@ def save_checkpoint(
 
 
 def _prepare_checkpoint_dir(config: Config, *, clear_existing: bool | None = None) -> Path | None:
-    """Return the run-specific checkpoint directory, preserving contents when resuming."""
+    """Prepare run outputs, including smoother caches; preserve them when resuming."""
     if not config.training['checkpoint_dir']:
         return None
 
@@ -552,9 +552,16 @@ def train(
     else:
         LOGGER.info(f"DDP disabled")
 
-    # output prep
-    checkpoint_dir = _prepare_checkpoint_dir(config) if _is_main_process() else None
-    _write_reproducibility_config(checkpoint_dir, config)
+    # All ranks use the same cache path. Only rank zero clears/writes run
+    # outputs, and it must finish before any rank can read cached smoothers.
+    checkpoint_dir = (
+        Path(config.training['checkpoint_dir']) / config.training['tag']
+        if config.training['checkpoint_dir'] else None
+    )
+    if _is_main_process():
+        _prepare_checkpoint_dir(config)
+        _write_reproducibility_config(checkpoint_dir, config)
+    _ddp_barrier()
 
     # cuda info
     LOGGER.info(f"CUDA available: {torch.cuda.is_available()}")
@@ -582,13 +589,16 @@ def train(
     # use non-reproducible seed, TODO: fix to reproducible
     seed = int(time.time())
     OntheflyPhysicsModel = load_physics_model_class(config.training['physics_model'])
+    physics_model_args = dict(config.training.get('physics_model_args', {}))
+    if config.training['physics_model'] == 'onthefly_linear_shear':
+        physics_model_args['smoothers_dir'] = checkpoint_dir / 'smoothers' if checkpoint_dir is not None else None
     physics_model = OntheflyPhysicsModel(config.forward_model,
                         scalers=True,
                         device=device,
                         seed=seed,
                         nside=nside_training,
                         indices_pixels=indices_pixels_healpix,
-                        **config.training.get('physics_model_args', {}))
+                        **physics_model_args)
     physics_model = physics_model.to(device)
     # physics_model = torch.compile(physics_model, dynamic=True)
 

@@ -121,6 +121,16 @@ uv run euclid-deeplss-training --config results/map-experiment/config.yaml \
 Use a distinct training tag for each new run: starting without a resume
 checkpoint clears existing contents of `checkpoint_dir/tag`.
 
+The linear shear physics model caches NestConv geometry for both small- and
+large-scale smoothing in `checkpoint_dir/tag/smoothers/`. In DDP, rank zero
+creates missing files before other ranks load them; existing files are loaded
+on every rank. This directory must be on storage shared by all ranks. Cache
+filenames include the resolution, ordered pixel footprint, and smoothing scale
+in a fingerprint so changed settings cannot reuse incompatible geometry.
+Smoothers follow checkpoint cleanup: resuming preserves and reuses them,
+while starting a fresh run clears them along with the other run outputs.
+Without a checkpoint directory, smoothers are constructed in memory as before.
+
 ## Configuration
 
 Every data/model command requires `--config`. Supply YAML filenames **before the

@@ -4,7 +4,9 @@ import importlib.machinery
 import sys
 import types
 
-if "tqdm" not in sys.modules:
+try:
+    import tqdm.auto  # NestConv uses this submodule when building geometry.
+except ImportError:
     tqdm_module = types.ModuleType("tqdm")
 
     def _tqdm(collection, **_kwargs):
