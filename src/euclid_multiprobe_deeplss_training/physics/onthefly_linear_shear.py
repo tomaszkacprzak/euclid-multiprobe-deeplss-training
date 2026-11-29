@@ -9,6 +9,7 @@ Created June 2026
 Author: Tomasz Kacprzak
 """
 # from tkinter import E
+import os
 import warnings
 import numpy as np
 import healpy as hp
@@ -19,6 +20,7 @@ from torch.utils.data import DataLoader
 
 
 from euclid_multiprobe_deeplss_training.utils import logger
+from euclid_multiprobe_deeplss_training.utils.distances import smoothing_sigma
 from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -42,13 +44,13 @@ def galaxy_density_to_count(ng_bar, dg, bg):
     """
 
     # get mean number of galaxies per pixel
-    ng = (1 + bg * dg) * ng_bar
+    ng = torch.where(dg != 0, (1 + bg * dg) * ng_bar, 0)
     # remove negative values
     ng_clip = torch.clamp(ng, min=0, max=1e6)
     # adjust so that the total is conserved
     ng_lambda = ng_clip * torch.sum(ng, axis=1, keepdim=True) / torch.sum(ng_clip, axis=1, keepdim=True)
     # draw Poisson noise
-    ng = torch.poisson(ng_lambda)
+    ng = torch.where(ng_lambda != 0, torch.poisson(ng_lambda), 0)
     return ng
 
 class OntheflyPhysicsModelLinearShear(nn.Module):
@@ -118,7 +120,24 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         from nestconv import nestconv
 
-        self.small_scale_smoothers = [None] * self.num_channels
+        self.small_scale_smoothers = nn.ModuleList([None] * self.num_channels)
+        # Channels with identical scale cuts share the same sparse geometry.
+        smoothers = {}
+
+        def get_smoother(sigma_arcmin, channel_id):
+
+            cache_file=f"small_scale_smoother_channel{channel_id:02d}.pkl"
+            if os.path.exists(cache_file):
+                return nestconv(verbosity=1,
+                                cache_file=cache_file)
+            else:
+                return nestconv(nside=self.nside, 
+                                pixel_ids=self.indices_pixels, 
+                                sigma=np.radians(sigma_arcmin / 60.), 
+                                weighted=True, 
+                                verbosity=1,
+                                cache_file=cache_file)
+            
 
         # six WL bins shear
         fwhm_mpc = self.small_scale_selection['WL']
@@ -156,7 +175,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         from nestconv import NestConv
         
-        self.large_scale_smoothers = [None] * self.num_channels
+        self.large_scale_smoothers = nn.ModuleList([None] * self.num_channels)
 
         fwhm_deg = self.large_scale_selection
         sigma_deg = fwhm_deg/2.355
@@ -171,7 +190,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
     def set_scalers(self):
 
         shift_channels = 0.
-        scale_channels = torch.tensor([1.]*6 + [1./100000.]*6 + [1./10000.]*6, device=self.device)
+        scale_channels = torch.tensor([1.]*6 + [1./100.]*6 + [1./100.]*6, device=self.device)
 
         list_min = torch.tensor([self.priors[p][0] for p in self.params], device=self.device, dtype=torch.float32)
         list_max = torch.tensor([self.priors[p][1] for p in self.params], device=self.device, dtype=torch.float32)
@@ -291,7 +310,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         assert dg.shape[-1] == tomo_bg.shape[-1], "The number of bias parameters must match the number of tomographic bins"
         # convert density contrast to mean number counts
         ng = galaxy_density_to_count(ng_bar, dg, tomo_bg).to(torch.float32)
-        LOGGER.debug(f'drawn poisson galaxy clustering map ng={ng.shape} dtype={ng.dtype} min={ng.min():>10.3f} max={ng.max():>10.3f} mean={ng.mean():>10.3f}')
+        LOGGER.debug(f'drawn poisson galaxy clustering map ng={ng.shape} dtype={ng.dtype} min={ng.min():>10.3f} max={ng.max():>10.3f} mean={ng.mean():>10.3f} nnz={(ng!=0).sum()} size={ng.size}')
 
         #
         # Linear bias map for galaxy clustering (sources)
@@ -362,6 +381,10 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         # set lensing weights to source clustering pixel count
         for j in range(6):
             weights[j] = inputs[j+6]
+        for j in range(6, self.num_channels):
+            # dims = [1] * len(inputs[j].shape)
+            # weights[j] = np.ones(dims, dtype=np.float32) # only rank, will broadcast
+            weights[j] = torch.where(inputs[j] != 0, 1, 0)
 
         return inputs, weights, targets
 
@@ -381,26 +404,26 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def apply_smoothing(self, inputs, weights):
 
-        inputs_smoothed = [None] * len(inputs)
+        inputs_smoothed = [None] * self.num_channels
 
         # difference of Gaussians - like bandpass
         # weights are used just for smoothing, not for the final output
 
         if self.small_scale_selection is not None:
-            for j in range(6):
+            for j in range(self.num_channels):
+                print(f'{j} inputs shape={inputs[j].shape} dtype={inputs[j].dtype} weights shape={weights[j].shape} dtype={weights[j].dtype}')
                 m_small, w_small = self.small_scale_smoothers[j](inputs[j], weights[j])
-                inputs_smoothed[j] = m_small
-            for j in range(6, 12):
-                m_small, w_small = self.small_scale_smoothers[j](inputs[j])
                 inputs_smoothed[j] = m_small
 
         if self.large_scale_selection is not None:
-            for j in range(6):
-                m_large, w_large = self.large_scale_smoothers[j](inputs_smoothed[j], weights[j])
+            for j in range(self.num_channels):
+                m_large, w_large = self.large_scale_smoothers[j](inputs[j], weights[j])
                 inputs_smoothed[j] = inputs_smoothed[j] - m_large
-            for j in range(6, 12):
-                m_large, w_large = self.large_scale_smoothers[j](inputs_smoothed[j])
-                inputs_smoothed[j] = inputs_smoothed[j] - m_large
+                # inputs_smoothed[j] = m_large
+
+        # # set the zero-weight pixel back to zero
+        for i in range(len(inputs_smoothed)):
+            inputs_smoothed[i] = torch.where(weights[i] == 0, 0, inputs_smoothed[i])
        
         return inputs_smoothed
     
