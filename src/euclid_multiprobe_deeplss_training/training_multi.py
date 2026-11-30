@@ -10,6 +10,8 @@ Outputs live in ``<checkpoint_dir>/<tag>/<name>``; the physics model shares
 ``<checkpoint_dir>/<tag>/smoothers``. To resume all models, set
 ``resume_from_checkpoint`` to the group directory or a mapping from every
 model name to its checkpoint file. All checkpoints must have the same step.
+If the resume path or any model checkpoint is missing, a warning is logged
+and all models start from scratch, using the normal fresh-run output cleanup.
 As in the single-model trainer, ``max_steps`` counts steps in this invocation
 and resuming does not restore the iterable dataset position.
 """
@@ -118,6 +120,12 @@ def _model_configs(config: Config) -> dict[str, Config]:
         resume_path = Path(resume)
         if resume_path.is_dir():
             paths = {name: single._latest_checkpoint_path(resume_path / name) for name in configs}
+        elif not resume_path.exists():
+            LOGGER.warning(
+                f"Resume checkpoint path does not exist: {resume_path}. "
+                "Starting all encoder models from scratch."
+            )
+            paths = {}
         elif len(configs) == 1:
             paths = {next(iter(configs)): resume_path}
         else:
@@ -127,10 +135,20 @@ def _model_configs(config: Config) -> dict[str, Config]:
             )
     else:
         paths = {}
+
+    missing = {name: path for name, path in paths.items() if not path.is_file()}
+    if missing:
+        missing_paths = ", ".join(f"{name!r}: {path}" for name, path in missing.items())
+        LOGGER.warning(
+            f"Resume checkpoints are missing ({missing_paths}). "
+            "Starting all encoder models from scratch."
+        )
+        paths = {}
+    if resume and not paths:
+        config.training["resume_from_checkpoint"] = None
+
     for name, model_config in configs.items():
         path = paths.get(name)
-        if path is not None and not path.is_file():
-            raise FileNotFoundError(f"Checkpoint for encoder model {name!r} does not exist: {path}")
         model_config.training["resume_from_checkpoint"] = str(path) if path is not None else None
     return configs
 
