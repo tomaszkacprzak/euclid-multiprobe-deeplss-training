@@ -104,6 +104,7 @@ def calccorrs(
         device=run_device,
         seed=file_index * 1001,
         nside=nside,
+        indices_pixels=indices,
         **config.training.get('physics_model_args', {}),
     ).to(run_device)
     loader = OntheflyPipeline(
@@ -162,15 +163,18 @@ def calccorrs(
                 f"with {config.training['batch_size']} examples per batch"
             )
 
-            for batch_index, (maps, labels, inds) in enumerate(loader):
+            for batch_index, (maps, weights, labels, inds) in enumerate(loader):
                 # Keep the per-channel real/complex representation for physics.
                 maps = move_to_device(maps, run_device)
 
-                # Calculate weights from the unprocessed channel maps.
-                weights = physics_model.get_weight_maps(maps)
+                # Use the weights returned with the processed physics channels.
+                weights = move_to_device(weights, run_device)
 
-                # convert the raw counts to density contrast, subtract the mean from shear/kappa maps
-                maps = physics_model.preprocess_for_correlations(maps)
+                # Shear channels are already processed by the forward model.
+                # Preserve the preprocessing hook for models that supply one.
+                preprocess = getattr(physics_model, "preprocess_for_correlations", None)
+                if preprocess is not None:
+                    maps = preprocess(maps)
 
                 # Nestcorr consumes a dense (batch, channels, pixels) tensor.
                 # Stack only here, after weights and channel preprocessing.

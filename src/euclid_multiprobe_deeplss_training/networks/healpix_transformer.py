@@ -38,6 +38,7 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
 
         # super().__init__(num_nested_levels=self.num_nested_levels, in_channels=self.scalar_channels, **kwargs)
 
+        self.embed_dim = self.transformer.embed_dim
         self.trainable_sequence = self.transformer
         self.trainable_input_shape = (self.batch_size, *self.nested_shape)
 
@@ -55,7 +56,8 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
         # dimensions: (batch_size, num_channels, num_top_level_tokens, *nested_shape)
         return batch.movedim(2, 1).contiguous().reshape(batch.shape[0], *self.nested_shape)
 
-    def forward(self, x):
+    def forward(self, x, w=None):
+        """Encode the unweighted maps; ``w`` is accepted for the shared interface."""
 
         # x is a list of channel tensors with shape (batch_size, num_pixels), they can have scalars or complex data types
         x_stacked = []

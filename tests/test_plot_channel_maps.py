@@ -63,7 +63,11 @@ def test_plotting_loads_one_processed_batch_and_keeps_both_shear_components(tmp_
         def __iter__(self):
             try:
                 calls["batches"] = calls.get("batches", 0) + 1
-                yield [torch.full((1, 12), 2 + 3j), torch.full((1, 12), 4.), torch.full((1, 12), 5.)], torch.zeros(1, 2), torch.tensor([[7, 8, 9]])
+                yield (
+                    [torch.full((1, 12), 2 + 3j), torch.full((1, 12), 4.), torch.full((1, 12), 5.)],
+                    [torch.zeros(1, 12), torch.ones(1, 12), torch.full((1, 12), 2.0)],
+                    torch.zeros(1, 2), torch.tensor([[7, 8, 9]]),
+                )
                 pytest.fail("Plotting requested more than one batch")
             finally:
                 calls["closed"] = True

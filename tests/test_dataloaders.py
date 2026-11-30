@@ -24,32 +24,28 @@ def test_scalecut_uses_weights_from_unsmoothed_physics_channels() -> None:
     targets = torch.tensor([[2.0]])
     physics_channels = maps[..., 0].clone()
     physics_channels[..., 0] += 10
+    weights = torch.ones_like(physics_channels)
+    weights[..., 0] = counts
     calls = []
 
     class PhysicsModel:
         def __call__(self, batch):
             calls.append("physics")
             torch.testing.assert_close(batch[0], maps)
-            return physics_channels.clone(), batch[2]
-
-        def get_weight_maps(self, inputs):
-            calls.append("weights")
-            torch.testing.assert_close(inputs, physics_channels)
-            weights = torch.ones_like(inputs)
-            weights[..., 0] = inputs[..., 1]
-            return weights
+            return physics_channels.clone(), weights, batch[2]
 
     smoother = NestChannelScalecut(nside=2, nside_base=1, nside_lower=[1, 1], operator="mean")
     pipeline = _pipeline((maps, indices, targets), PhysicsModel(), smoother=smoother)
 
-    actual_inputs, actual_targets, actual_indices = next(iter(pipeline))
+    actual_inputs, actual_weights, actual_targets, actual_indices = next(iter(pipeline))
 
     # The first coarse pixel uses source counts; an empty coarse pixel gives zero.
     expected = torch.tensor([[[11.6, 1.25]] * 4 + [[0.0, 0.0]] * 4])
     torch.testing.assert_close(actual_inputs, expected)
+    assert actual_weights is weights
     torch.testing.assert_close(actual_targets, targets)
     torch.testing.assert_close(actual_indices, indices)
-    assert calls == ["physics", "weights"]
+    assert calls == ["physics"]
 
 
 def test_raw_downsampler_reduces_resolution_before_physics() -> None:
@@ -57,36 +53,40 @@ def test_raw_downsampler_reduces_resolution_before_physics() -> None:
     indices = torch.tensor([[7]])
     targets = torch.tensor([[2.0]])
     expected_maps = torch.tensor([1.5, 5.5, 9.5, 13.5]).reshape(1, 4, 1, 1)
+    weights = torch.ones_like(expected_maps[..., 0])
 
     class PhysicsModel:
         def __call__(self, batch):
             torch.testing.assert_close(batch[0], expected_maps)
-            return batch[0][..., 0], batch[2]
+            return batch[0][..., 0], weights, batch[2]
 
     downsampler = NestDownsampler(nside=4, nside_base=1, nside_lower=2)
     pipeline = _pipeline((maps, indices, targets), PhysicsModel(), downsampler=downsampler)
 
-    actual_inputs, actual_targets, actual_indices = next(iter(pipeline))
+    actual_inputs, actual_weights, actual_targets, actual_indices = next(iter(pipeline))
 
     torch.testing.assert_close(actual_inputs, expected_maps[..., 0])
+    assert actual_weights is weights
     torch.testing.assert_close(actual_targets, targets)
     torch.testing.assert_close(actual_indices, indices)
 
 
-def test_unsmoothed_pipeline_does_not_require_weight_maps() -> None:
+def test_unsmoothed_pipeline_preserves_physics_weights() -> None:
     maps = torch.arange(8.0).reshape(1, 8, 1, 1)
     indices = torch.tensor([[7]])
     targets = torch.tensor([[2.0]])
+    weights = torch.arange(8.0).reshape(1, 8, 1)
 
     class PhysicsModel:
         def __call__(self, batch):
-            return batch[0][..., 0] + 10, batch[2]
+            return batch[0][..., 0] + 10, weights, batch[2]
 
     pipeline = _pipeline((maps, indices, targets), PhysicsModel())
 
-    actual_inputs, actual_targets, actual_indices = next(iter(pipeline))
+    actual_inputs, actual_weights, actual_targets, actual_indices = next(iter(pipeline))
 
     torch.testing.assert_close(actual_inputs, maps[..., 0] + 10)
+    assert actual_weights is weights
     torch.testing.assert_close(actual_targets, targets)
     torch.testing.assert_close(actual_indices, indices)
 
@@ -98,23 +98,21 @@ def test_pipeline_smooths_mixed_real_and_complex_channel_lists() -> None:
     ]
     targets = torch.ones(1, 2)
     indices = torch.tensor([[7]])
+    weights = [torch.ones_like(channel.real) for channel in channels]
 
     class PhysicsModel:
         def __call__(self, batch):
-            return channels, targets
-
-        def get_weight_maps(self, inputs):
-            assert inputs is channels
-            return [torch.ones_like(channel.real) for channel in inputs]
+            return channels, weights, targets
 
     smoother = NestChannelScalecut(nside=2, nside_base=1, nside_lower=[1, 1], operator="mean")
     pipeline = _pipeline((torch.zeros(1, 8, 1, 1), indices, targets), PhysicsModel(), smoother=smoother)
-    actual, actual_targets, actual_indices = next(iter(pipeline))
+    actual, actual_weights, actual_targets, actual_indices = next(iter(pipeline))
 
     assert isinstance(actual, list)
     assert [channel.dtype for channel in actual] == [torch.complex64, torch.float32]
     torch.testing.assert_close(actual[0], torch.tensor([[1.5 + 2.5j] * 4 + [5.5 + 6.5j] * 4]))
     torch.testing.assert_close(actual[1], channels[1])
+    assert actual_weights is weights
     torch.testing.assert_close(actual_targets, targets)
     torch.testing.assert_close(actual_indices, indices)
 
@@ -127,7 +125,11 @@ def test_pipeline_metadata_uses_targets_not_indices(monkeypatch) -> None:
     monkeypatch.setattr(dataloaders.webdataset, "WebDataset", MagicMock())
     monkeypatch.setattr(dataloaders.webdataset, "WebLoader", MagicMock())
     monkeypatch.setattr(OntheflyPipeline, "__iter__", lambda _self: iter([
-        ([torch.zeros(2, 8), torch.zeros(2, 8, dtype=torch.complex64)], torch.zeros(2, 3), torch.zeros(2, 7)),
+        (
+            [torch.zeros(2, 8), torch.zeros(2, 8, dtype=torch.complex64)],
+            [torch.ones(2, 8), torch.ones(2, 8)],
+            torch.zeros(2, 3), torch.zeros(2, 7),
+        ),
     ]))
     pipeline = OntheflyPipeline("unused-*.tar", 2, object(), device="cpu")
     assert (pipeline.num_channels, pipeline.num_pixels, pipeline.num_targets) == (2, 8, 3)

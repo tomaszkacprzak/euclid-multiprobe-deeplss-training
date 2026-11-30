@@ -131,8 +131,6 @@ def build_encoder(encoder_name: str,
             "num_channels": num_channels,
             "spins": physics_model.channel_spins,
             "embed_dim": embed_dim,
-            "normalizations": True,
-            "scalers": True,
             "device": device,
         }
         constructor_args.update(encoder_args or {})
@@ -165,12 +163,12 @@ def build_loss(loss_name: str,
     elif loss_name == "vimm_gmm":
 
         from .vimm_loss import VIMMGMMModel
-        model = VIMMGMMModel(encoder, embed_dim, num_targets, loss_args)
+        model = VIMMGMMModel(encoder, num_targets, loss_args or {})
 
     elif loss_name == "flowmatching":
 
         from .flowmatching_loss import CNFFMModel
-        model = CNFFMModel(encoder, embed_dim, y_dim=num_targets, vectorfield_kwargs=loss_args)
+        model = CNFFMModel(encoder, y_dim=num_targets, vectorfield_kwargs=loss_args or {})
 
     else:
 

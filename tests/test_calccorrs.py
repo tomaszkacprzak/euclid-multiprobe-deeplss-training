@@ -108,6 +108,7 @@ def _check_calccorrs_with_cache(tmp_path, monkeypatch, cache_case, device_source
         imaginary[..., 0] = 0
         maps = torch.complex(maps, imaginary)
     labels = torch.tensor([[0.2], [0.7]])
+    weights = maps.real + 1
     indices = torch.tensor([[1], [2]], dtype=torch.int32)
     calls = {}
 
@@ -122,9 +123,6 @@ def _check_calccorrs_with_cache(tmp_path, monkeypatch, cache_case, device_source
             calls["physics_config"] = _config
             calls["physics_kwargs"] = kwargs
 
-        def get_weight_maps(self, values):
-            return values.real + 1
-
         def preprocess_for_correlations(self, values):
             if torch.is_complex(values):
                 return values
@@ -135,7 +133,7 @@ def _check_calccorrs_with_cache(tmp_path, monkeypatch, cache_case, device_source
 
     def pipeline(**kwargs):
         calls["pipeline"] = kwargs
-        return [(maps, labels, indices), (maps[:1], labels[:1], indices[:1])]
+        return [(maps, weights, labels, indices), (maps[:1], weights[:1], labels[:1], indices[:1])]
 
     monkeypatch.setattr(calccorrs_module, "load_pixel_file", lambda _config: (np.arange(48), None, None, None))
     monkeypatch.setattr(calccorrs_module, "load_physics_model_class", lambda _name: PhysicsModel)
@@ -258,7 +256,7 @@ def _check_calccorrs_with_cache(tmp_path, monkeypatch, cache_case, device_source
     physics = PhysicsModel({}, device=torch.device("cpu"))
     expected = reference(
         physics.preprocess_for_correlations(maps).movedim(-1, 1),
-        physics.get_weight_maps(maps).movedim(-1, 1),
+        weights.movedim(-1, 1),
     )
     assert calls["physics_device"] == torch.device("cpu")
     assert calls["pipeline"]["device"] == torch.device("cpu")

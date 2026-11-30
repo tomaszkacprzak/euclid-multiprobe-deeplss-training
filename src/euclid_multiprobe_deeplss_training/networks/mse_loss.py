@@ -25,13 +25,13 @@ class MSEModel(nn.Module):
         self.embed_dim = embed_dim
         self.loss = MSEHead(self.embed_dim, self.num_targets)
 
-    def forward(self, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-        predictions = self.encoder(inputs)
+    def forward(self, inputs, weights, targets: torch.Tensor) -> torch.Tensor:
+        predictions = self.encoder(inputs, weights)
         return self.loss(predictions, targets)
 
     @torch.no_grad()
-    def predict(self, inputs: torch.Tensor) -> torch.Tensor:
+    def predict(self, inputs, weights) -> torch.Tensor:
         
-        embeddings = self.encoder(inputs)
+        embeddings = self.encoder(inputs, weights)
         predictions = self.loss.predict(embeddings)
         return predictions

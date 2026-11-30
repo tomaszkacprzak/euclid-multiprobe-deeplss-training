@@ -113,17 +113,17 @@ def evaluate(
     prediction_batches: list[torch.Tensor] = []
     num_examples_seen = 0
 
-    for inputs, targets, inds in dataloader:
+    for inputs, weights, targets, inds in dataloader:
 
         targets = targets.to(device=device, dtype=torch.float32)
 
         # Preserve real/complex channel dtypes. Each pass gets its own list:
         # physics preprocessing may replace entries in the channel list.
-        loss = float(model(move_to_device(inputs, device), targets).detach().cpu())
+        loss = float(model(move_to_device(inputs, device), move_to_device(weights, device), targets).detach().cpu())
         losses.append(loss)
 
         # Evaluate predictions and their MSE loss
-        predictions = model.predict(move_to_device(inputs, device))
+        predictions = model.predict(move_to_device(inputs, device), move_to_device(weights, device))
         prediction_loss = float(F.mse_loss(predictions, targets).detach().cpu())
         prediction_losses.append(prediction_loss)
 
@@ -612,6 +612,7 @@ def train(
     loader_training, loader_validation = get_loaders(webds_pattern=config.training['records_pattern'],
                                                      batch_size=config.training['batch_size'],
                                                      physics_model=physics_model,
+                                                     device=device,
                                                      num_workers=config.training['num_workers'])
 
     #
@@ -743,10 +744,10 @@ def train(
                 #
 
                 model_loss.train()
-                maps, labels, inds = batch
+                maps, weights, labels, inds = batch
                 optimizer.zero_grad(set_to_none=True)
                 LOGGER.debug('Running forward pass')
-                train_loss = model_loss(maps, labels)
+                train_loss = model_loss(maps, weights, labels)
                 LOGGER.debug('Running loss')
 
 

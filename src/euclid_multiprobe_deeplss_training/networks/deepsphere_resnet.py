@@ -87,3 +87,7 @@ class ResnetDeepSphereRegressor(HealpyGCNN):
             initial_Fin=n_channels,
         )
 
+
+    def forward(self, x, w=None):
+        """Encode the unweighted maps; ``w`` is accepted for the shared interface."""
+        return super().forward(x)

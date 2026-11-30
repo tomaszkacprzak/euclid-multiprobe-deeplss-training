@@ -78,6 +78,7 @@ def calccls(
         device=run_device,
         seed=int(time.time()),
         nside=nside,
+        indices_pixels=indices,
         **config.training.get('physics_model_args', {}),
     ).to(run_device)
     loader = OntheflyPipeline(
@@ -106,7 +107,7 @@ def calccls(
     j = 0
     i = 0
     with h5py.File(output_path, "w") as output_file, torch.no_grad():
-        for maps, labels, inds in loader:
+        for maps, _weights, labels, inds in loader:
             j += 1
             i += labels.shape[0]
             maps_list = move_to_device(maps, run_device)
@@ -153,7 +154,7 @@ def calccls(
     j = 0
     i = 0
     with h5py.File(cross_output_path, "w") as output_file, torch.no_grad():
-        for maps, labels, inds in loader:
+        for maps, _weights, labels, inds in loader:
             j += 1
             i += labels.shape[0]
             maps_list = move_to_device(maps, run_device)

@@ -128,7 +128,7 @@ class NestChannelScalecut(nn.Module):
         if w.is_complex():
             raise ValueError("w must contain real statistical weights")
         try:
-            weights = torch.broadcast_to(w, x.shape)
+            w_broadcast = torch.broadcast_to(w, x.shape)
         except RuntimeError as exc:
             raise ValueError("w must broadcast to the shape of x") from exc
         if torch.any(~torch.isfinite(w) | (w < 0)):
@@ -138,7 +138,7 @@ class NestChannelScalecut(nn.Module):
         for channel, group_size in enumerate(self._group_sizes):
             shape = (batch_size, npix // group_size, group_size)
             values = x[..., channel].reshape(shape)
-            channel_weights = weights[..., channel].reshape(shape)
+            channel_weights = w_broadcast[..., channel].reshape(shape)
             # Mask before multiplying: 0 * NaN would otherwise contaminate the
             # reduction and the derivative with respect to the weights.
             values = torch.where(channel_weights > 0, values, torch.zeros_like(values))

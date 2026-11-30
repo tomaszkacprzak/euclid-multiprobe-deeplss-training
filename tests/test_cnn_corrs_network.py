@@ -97,7 +97,7 @@ def test_cnn_corrs_validates_spin_count(monkeypatch) -> None:
 @pytest.mark.parametrize("binning", ["standard", "angular"])
 @pytest.mark.parametrize("encoder", ["cnn", "transformer"])
 @pytest.mark.parametrize("masked_channel", [False, True])
-def test_correlation_encoders_use_cached_nestcorr_bins_and_backpropagate(tmp_path, binning, encoder, masked_channel) -> None:
+def test_correlation_encoders_use_cached_nestcorr_bins_and_backpropagate(tmp_path, monkeypatch, binning, encoder, masked_channel) -> None:
     from nestcorr.generate_pairs import generate_pairs
 
     from euclid_multiprobe_deeplss_training.networks.cnn_corrs import ConvolutionalResidualCorrNetwork
@@ -106,7 +106,9 @@ def test_correlation_encoders_use_cached_nestcorr_bins_and_backpropagate(tmp_pat
     pairs = generate_pairs(2, tmp_path / "pairs.h5", binning=binning)
 
     def weights(maps):
-        return torch.ones_like(maps.real) * maps.real.new_tensor([1, 0 if masked_channel else 1])
+        pixel_weights = maps.real.new_tensor([1, 3, 2, 7])[None, :, None]
+        channel_mask = maps.real.new_tensor([1, 0 if masked_channel else 1])
+        return torch.ones_like(maps.real) * pixel_weights * channel_mask
 
     arguments = dict(
         indices=[0, 1, 2, 3],
@@ -116,17 +118,24 @@ def test_correlation_encoders_use_cached_nestcorr_bins_and_backpropagate(tmp_pat
         spins=[0, 2],
         embed_dim=3,
         pairs_filename=str(pairs),
-        weight_function=weights,
         preprocess_function=lambda maps: maps,
         dropout=0.0,
     )
     if encoder == "cnn":
         network = ConvolutionalResidualCorrNetwork(
-            **arguments, inner_channels=4, downsampling_layers=1, residual_layers=1,
+            **arguments, weight_function=weights, inner_channels=4, downsampling_layers=1, residual_layers=1,
         )
     else:
+        import euclid_multiprobe_deeplss_training.networks.transformer_corrs as module
+        from nestcorr.nestcorr import NestcorrFastFootprint
+
+        def cpu_correlator(**kwargs):
+            kwargs["execution"] = "pytorch"
+            return NestcorrFastFootprint(**kwargs)
+
+        monkeypatch.setattr(module, "NestcorrFastFootprint", cpu_correlator)
         network = ShiftedWindowTransformerCorrNetwork(
-            **arguments, inner_embed_dim=4, depth=1, num_heads=1, window_size=2,
+            **arguments, batch_size=3, inner_embed_dim=4, depth=1, num_heads=1, window_size=2,
         )
 
     maps = torch.complex(torch.randn(3, 4, 2), torch.randn(3, 4, 2))
@@ -137,7 +146,10 @@ def test_correlation_encoders_use_cached_nestcorr_bins_and_backpropagate(tmp_pat
         lambda _module, inputs: normalization_inputs.append(inputs[0].detach().clone())
     )
 
-    output = network(maps)
+    if encoder == "transformer":
+        output = network(list(maps.unbind(dim=-1)), list(weights(maps).unbind(dim=-1)))
+    else:
+        output = network(maps)
     output.square().sum().backward()
 
     assert output.shape == (3, 3)

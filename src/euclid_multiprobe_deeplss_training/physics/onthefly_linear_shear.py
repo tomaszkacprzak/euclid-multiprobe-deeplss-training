@@ -432,7 +432,8 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     
     def forward(self, example):
-        
+        """Return processed maps, their original statistical weights, and targets."""
+
         inputs, weights, targets = self.forward_physics(example)
 
         if self.smoothing:
@@ -444,7 +445,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         if self.scalers:
             inputs, targets = self.apply_scalers(inputs, targets)
 
-        return inputs, targets
+        return inputs, weights, targets
 
 
 

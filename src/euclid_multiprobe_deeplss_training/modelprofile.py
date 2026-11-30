@@ -24,12 +24,14 @@ def modelprofile(config_or_path: ConfigPaths | Mapping[str, Any] | Config) -> li
     LOGGER.info(f"Using device: {device}")
     config = _coerce_config(config_or_path)
 
+    indices = load_pixel_file(config.forward_model)[0]
     physics_model_class = load_physics_model_class(config.training['physics_model'])
     physics_model = physics_model_class(
         config.forward_model,
         scalers=True,
         device=device,
         nside=config.forward_model["analysis"]["n_side"],
+        indices_pixels=indices,
         **config.training.get('physics_model_args', {}),
     ).to(device)
 
@@ -51,7 +53,7 @@ def modelprofile(config_or_path: ConfigPaths | Mapping[str, Any] | Config) -> li
         nside_down=int(config.forward_model["analysis"]["n_side_down"]),
         encoder_args=config.training['encoder_args'],
         batch_size=config.training['batch_size'],
-        indices=load_pixel_file(config.forward_model)[0],
+        indices=indices,
         physics_model=physics_model,
         device=device,
     ).to(device)
@@ -216,14 +218,14 @@ def _profile_loader_forward_passes(
         with_stack=True,
     ) as prof:
         with torch.no_grad():
-            for batch_count, (maps, _labels, _indices) in enumerate(dataloader):
+            for batch_count, (maps, weights, _labels, _indices) in enumerate(dataloader):
                 LOGGER.debug(
                     "Batch %s encoder input shapes=%s size=%.2f MB",
                     batch_count,
                     _format_tensor_shapes(maps),
                     sum(m.numel() * m.itemsize for m in iter_tensors(maps)) / 1024**2,
                 )
-                output = model(maps)
+                output = model(maps, weights)
                 if should_print_specification:
                     for handle in specification_hooks:
                         handle.remove()

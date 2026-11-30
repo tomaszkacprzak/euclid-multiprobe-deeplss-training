@@ -11,13 +11,13 @@ class VIMMGMMModel(nn.Module):
         assert hasattr(encoder, 'embed_dim'), "Encoder must have an embed_dim attribute"
         self.loss = VIMMGMMHead(z_dim=encoder.embed_dim, y_dim=num_targets, **loss_args)
 
-    def forward(self, inputs: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
-        embeddings = self.encoder(inputs)
+    def forward(self, inputs, weights, targets: torch.Tensor) -> torch.Tensor:
+        embeddings = self.encoder(inputs, weights)
         return self.loss(embeddings, targets)
 
     @torch.no_grad()
-    def predict(self, inputs: torch.Tensor) -> torch.Tensor:
-        embeddings = self.encoder(inputs)
+    def predict(self, inputs, weights) -> torch.Tensor:
+        embeddings = self.encoder(inputs, weights)
         return self.loss.predict(embeddings)
 
 

@@ -6,6 +6,7 @@ import types
 
 import h5py
 import numpy as np
+import pytest
 import torch
 
 from euclid_multiprobe_deeplss_training import dataloaders
@@ -27,6 +28,7 @@ def _batches():
     for size in (3, 1):
         yield (
             [torch.full((size, 4), 1 + 2j), torch.full((size, 4), 3.0)],
+            [torch.arange(4).float().expand(size, -1), torch.full((size, 4), 0.5)],
             torch.ones(size, 2), torch.arange(size)[:, None],
         )
 
@@ -40,10 +42,6 @@ class _PhysicsModel(torch.nn.Module):
     def __init__(self, _config, **kwargs):
         super().__init__()
         assert kwargs["shape_noise_std"] == 0.1
-
-    def get_weight_maps(self, maps):
-        assert isinstance(maps, list)
-        return [torch.ones_like(m.real) for m in maps]
 
     def preprocess_for_correlations(self, maps):
         assert isinstance(maps, list)
@@ -100,7 +98,8 @@ def test_calccls_preserves_spin_channels_and_counts_examples(monkeypatch, tmp_pa
         assert handle["cls_0"].shape == (3, 4, 3)
 
 
-def test_calccorrs_stacks_channels_after_physics(monkeypatch, tmp_path):
+@pytest.mark.parametrize("legacy_preprocessing", [False, True])
+def test_calccorrs_stacks_channels_after_physics(monkeypatch, tmp_path, legacy_preprocessing):
     from euclid_multiprobe_deeplss_training import calccorrs
 
     class Correlator(torch.nn.Module):
@@ -116,10 +115,11 @@ def test_calccorrs_stacks_channels_after_physics(monkeypatch, tmp_path):
             assert maps.dtype == torch.complex64
             assert weights.dtype == torch.float32
             assert maps.shape[1:] == weights.shape[1:] == (2, 4)
-            assert torch.all(maps[:, 0].imag == 3)
+            assert torch.all(maps[:, 0].imag == (3 if legacy_preprocessing else 2))
             assert torch.all(maps[:, 1].real == 3)
             assert torch.all(maps[:, 1].imag == 0)
-            assert torch.all(weights == 1)
+            torch.testing.assert_close(weights[:, 0], torch.arange(4).float().expand(maps.shape[0], -1))
+            assert torch.all(weights[:, 1] == 0.5)
             return torch.ones(maps.shape[0], 2, 2, 2)
 
     nestcorr = types.ModuleType("nestcorr")
@@ -132,6 +132,8 @@ def test_calccorrs_stacks_channels_after_physics(monkeypatch, tmp_path):
     monkeypatch.setattr(dataloaders, "OntheflyPipeline", lambda **kwargs: list(_batches()))
     monkeypatch.setattr(calccorrs, "load_pixel_file", lambda _config: (np.arange(4), None, None, None))
     monkeypatch.setattr(calccorrs, "load_physics_model_class", lambda _name: _PhysicsModel)
+    if not legacy_preprocessing:
+        monkeypatch.delattr(_PhysicsModel, "preprocess_for_correlations")
     monkeypatch.setattr(calccorrs, "create_correlations_dashboard", lambda *args, **kwargs: None)
     pairs_path = tmp_path / "pairs.h5"
     pairs_path.touch()
@@ -158,10 +160,12 @@ def test_modelprofile_passes_channel_lists_to_configured_encoder(monkeypatch):
             return _batches()
 
     class Encoder(torch.nn.Module):
-        def forward(self, maps):
+        def forward(self, maps, weights):
             assert not torch.is_grad_enabled()
             assert not self.training
             assert isinstance(maps, list)
+            torch.testing.assert_close(weights[0], torch.arange(4).float().expand_as(maps[0].real))
+            assert torch.all(weights[1] == 0.5)
             return torch.stack((maps[0].imag.mean(-1), maps[1].mean(-1)), dim=-1)
 
     def build_encoder(name, **kwargs):

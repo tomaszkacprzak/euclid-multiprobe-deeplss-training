@@ -472,9 +472,10 @@ class CNFFMModel(nn.Module):
         self.vector_field = PosteriorVectorFieldTransformer(label_dims=y_dim, embedding_dim=encoder.embed_dim, **vectorfield_kwargs)
         self.loss = nn.MSELoss()
 
-    def forward(self, X, y):
+    def forward(self, X, W, y):
         """
-        X: input image data [B, N, C]
+        X: input image data [B, N, C] or channel tensors [B, N]
+        W: matching physics weights, passed to the encoder
         y: target vector labels [B, M]
         """
 
@@ -483,8 +484,8 @@ class CNFFMModel(nn.Module):
         #
 
         # X: [B, N, C]
-        assert X.ndim == 3
-        batch_size = X.shape[0]
+        first_channel = X if isinstance(X, torch.Tensor) else X[0]
+        batch_size = first_channel.shape[0]
 
         # y: [B, M]
         assert y.ndim == 2
@@ -500,7 +501,7 @@ class CNFFMModel(nn.Module):
         #
 
         # h: [B, H_img] 
-        h = self.encoder(X)
+        h = self.encoder(X, W)
 
         #
         # generate t0 variables
@@ -544,12 +545,13 @@ class CNFFMModel(nn.Module):
         return loss
 
     @torch.no_grad()
-    def predict(self, X, num_samples: int = 4, method: Literal["dopri5", "rk4", "euler", "midpoint"] = "dopri5", rtol: float = 1e-5, atol: float = 1e-5):
+    def predict(self, X, W, num_samples: int = 4, method: Literal["dopri5", "rk4", "euler", "midpoint"] = "dopri5", rtol: float = 1e-5, atol: float = 1e-5):
         """
         Sample y ~ q_phi(y | X) using torchdiffeq.odeint.
 
         Assumed fixed shapes:
-            X_batch: [B, C, N, N]
+            X:       [B, N, C] or channel tensors [B, N]
+            W:       matching physics weights, passed to the encoder
             h:       [B, H_img]
             u0:      [B, M]
             u1:      [B, M]
@@ -563,14 +565,14 @@ class CNFFMModel(nn.Module):
 
         self.encoder.eval()
         self.vector_field.eval()
-        batch_size = X.shape[0]
+        first_channel = X if isinstance(X, torch.Tensor) else X[0]
+        batch_size = first_channel.shape[0]
 
         #
         # check inputs
         #
 
         # X: [B, N, C]
-        assert X.ndim == 3
         
         
         # 
@@ -578,7 +580,7 @@ class CNFFMModel(nn.Module):
         # 
 
         # h: [B, H_img]
-        h = self.encoder(X)
+        h = self.encoder(X, W)
 
         # 
         # 2. Build ODE function du/dt = v_phi(u, t, h).
@@ -593,8 +595,8 @@ class CNFFMModel(nn.Module):
         # Integrate from t = 0 to t = 1.
         t_span = torch.tensor(
             [0.0, 1.0],
-            device=X.device,
-            dtype=X.dtype,
+            device=first_channel.device,
+            dtype=first_channel.real.dtype,
         )
 
         all_samples = []
@@ -608,8 +610,8 @@ class CNFFMModel(nn.Module):
             u0 = torch.randn(
                 batch_size,
                 self.y_dim,
-                device=X.device,
-                dtype=X.dtype,
+                device=first_channel.device,
+                dtype=first_channel.real.dtype,
             )
 
             # 

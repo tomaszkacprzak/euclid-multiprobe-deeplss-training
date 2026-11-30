@@ -620,8 +620,8 @@ class FlattenChannels(nn.Module):
 class ShiftedWindowTransformerCorrNetwork(nn.Module):
     """Encode part-sky maps by applying a transformer to their correlations.
 
-    As in :class:`~.transformer_cls.ShiftedWindowTransformerClsNetwork`, inputs have shape
-    ``(batch, pixels, channels)``, and nestcorr computes every correlation.
+    Maps and weights are channel lists with entries shaped ``(batch, pixels)``.
+    Nestcorr computes every correlation using the supplied physics weights.
     The resulting correlation sequence is passed to a 
     :class:`ShiftedWindowTransformerRegressor`, with one input feature per
     correlation.
@@ -642,7 +642,6 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         pairs_filename: str | None = None,
         sub_batch_size: int = 16,
         device: torch.device | str | None = None,
-        weight_function: callable | None = None,
         preprocess_function: callable | None = None,
         inner_embed_dim: int = 128,
         depth: int = 6,
@@ -657,7 +656,6 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         super().__init__()
 
         self.batch_size = batch_size
-        self.weight_function = weight_function
         self.weighted_correlations = weighted_correlations
         self.preprocess_function = preprocess_function
         self.embed_dim = int(embed_dim)
@@ -674,8 +672,8 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         self.num_pixels = len(self.indices)
         if len(spins) != self.num_channels:
             raise ValueError("spins must have the same length as num_channels.")
-        self.spins = spins
-        self.complex_input = torch.any(self.spins ==2)
+        self.spins = torch.as_tensor(spins)
+        self.complex_input = bool(torch.any(self.spins == 2))
         self.num_channel_pairs = self.num_channels * (self.num_channels + 1) // 2
 
         self.correlator = NestcorrFastFootprint(
@@ -736,7 +734,7 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
 
 
 
-    def forward(self, maps: torch.Tensor) -> torch.Tensor:
+    def forward(self, maps, weights) -> torch.Tensor:
         """Return one transformer embedding for every set of input maps."""
         
         for i, m in enumerate(maps):
@@ -754,25 +752,32 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
             assert m.shape[1] == self.num_pixels, f"map {i} has {m.shape[1]} pixels, expected {self.num_pixels}"
             assert m.shape[0] == self.batch_size, f"map {i} has {m.shape[0]} rows, expected {self.batch_size}"
 
-        # calculate wegiths used for correlations (list of tensors with shape (batch_size, num_pixels))
-        if self.weighted_correlations:
-            weights = self.weight_function(maps)
-        else:
-            # if we do not use weights, pre-allocate dummy ones weights
-            if getattr(self, "ones_weights", None) is None:
-                self.ones_weights = [torch.ones(*m.shape, device=m.device, dtype=torch.float32) for m in maps]
-            weights = self.ones_weights
+        if len(weights) != self.num_channels:
+            raise ValueError(
+                f"Expected {self.num_channels} weight channels, got {len(weights)}."
+            )
+        for i, (channel, weight) in enumerate(zip(maps, weights, strict=True)):
+            if weight.shape != channel.shape:
+                raise ValueError(
+                    f"Weight channel {i} has shape {tuple(weight.shape)}, "
+                    f"expected {tuple(channel.shape)}."
+                )
+            if weight.is_complex():
+                raise TypeError("Correlation weights must be real-valued.")
 
-        # convert the raw counts to density contrast, subtract the mean from shear/kappa maps
-        # maps is a list of tensors with shape (batch_size, num_pixels)
-        maps = self.preprocess_function(maps)
+        # Physics has already prepared the maps. Keep an explicitly configured
+        # preprocessing callback available without recomputing its weights.
+        if self.preprocess_function is not None:
+            maps = self.preprocess_function(maps)
 
         # if we have a spin2 channels, use everything as complex numbers
         if self.complex_input: # use scalar maps as complex numbers with real component (imag set to zero)
             maps = torch.stack([m.to(torch.complex64) for m in maps], dim=-1)
         else:
             maps = torch.stack(maps, dim=-1) # stack scalar maps only
-        weights = torch.stack(weights, dim=-1) # stack scalar weights
+        weights = torch.stack(weights, dim=-1).to(dtype=maps.real.dtype)
+        if not self.weighted_correlations:
+            weights = torch.ones_like(weights)
         
         # reshape for correlations
         maps = torch.movedim(maps, -1, 1).contiguous()  # -> (batch_size, num_channels, num_pixels)

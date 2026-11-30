@@ -413,6 +413,21 @@ Input pairs are split into disjoint training/validation sets using
 
 ## Development
 
+`onthefly_linear_shear` returns `(inputs, weights, targets)`. Inputs and weights
+are matching channel lists; weights retain the physics model's source counts
+and masks before map smoothing, normalization, and scaling. `OntheflyPipeline`
+yields `(inputs, weights, targets, indices)`.
+
+Weight arguments are named `weights` alongside descriptive map arguments such
+as `inputs` or `maps`. Mathematical argument names match case: `x` pairs with
+`w` (map encoders and smoothing), and `X` pairs with `W` (the flow-matching loss).
+
+Loss models accept `model(inputs, weights, targets)` and
+`model.predict(inputs, weights)`, forwarding both inputs and weights to their
+encoder. Map encoders ignore the weights and process the maps as before.
+`corrs_transformer` uses the supplied weights for correlations, unless
+`weighted_correlations: false` is explicitly configured.
+
 `NestChannelScalecut` applies a channel-specific HEALPix scale cut by reducing
 each NESTED descendant block and copying its value back to the original pixels.
 It requires both the map tensor `x` (batch, pixels, channels) and real,
@@ -459,10 +474,11 @@ The subtraction is applied to every target pixel, including zero-weight target
 pixels inside a populated background pixel; these receive the negative
 background value. An entirely zero-weight background pixel remains zero.
 
-The data pipeline obtains statistical weights from
-`physics_model.get_weight_maps(inputs)` and applies this operation after physics
-augmentation through its `smoother` argument. `NestDownsampler` remains the
+The data pipeline applies this operation after physics augmentation through its
+`smoother` argument, using the weights returned by the physics model.
+`NestDownsampler` remains the
 separate one-input operation for reducing the raw map resolution before physics.
+Map statistics and plots remain unweighted.
 
 ```bash
 uv run pytest

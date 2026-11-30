@@ -77,9 +77,10 @@ def test_shear_batch_one_with_smoothing_and_scaling(monkeypatch):
     assert all(smoother is not None for smoother in model.large_scale_smoothers)
     assert len(list(model.buffers())) == 4
     hard_params = torch.tensor([[0.3, 0.8, 0.05, 70., 0.96, -1., 1e13, 0.]])
-    channels, targets = model((torch.zeros(1, 12, 6, 6), torch.tensor([[0, 0, 0]]), hard_params))
+    channels, weights, targets = model((torch.zeros(1, 12, 6, 6), torch.tensor([[0, 0, 0]]), hard_params))
 
     assert len(channels) == 18
+    assert len(weights) == 18
     assert targets.shape == (1, 26)
     assert torch.isfinite(targets).all()
     for index, channel in enumerate(channels):
@@ -90,6 +91,70 @@ def test_shear_batch_one_with_smoothing_and_scaling(monkeypatch):
     assert channels[6].mean() < 1000
     assert channels[12].mean() < 1000
     assert channels[12].mean() > 0
+
+
+@pytest.mark.parametrize("scalers", [False, True])
+@pytest.mark.parametrize("smoothing", [False, True])
+def test_shear_forward_preserves_raw_weights_after_processing(monkeypatch, scalers, smoothing):
+    from euclid_multiprobe_deeplss_training.physics import onthefly_linear_shear
+
+    source_counts = torch.tensor([0., 2., 4., 8.] * 3).reshape(1, 12, 1).expand(1, 12, 6)
+    lens_counts = torch.tensor([3., 0., 1., 5.] * 3).reshape(1, 12, 1).expand(1, 12, 6)
+    counts = iter([lens_counts, source_counts])
+    monkeypatch.setattr(onthefly_linear_shear, "galaxy_density_to_count", lambda *_args: next(counts))
+    config = {
+        "master_seed": 42,
+        "survey": {
+            "WL": {"n_gal": [10.] * 6, "z_med": [0.62] * 6},
+            "GC": {"n_gal": [10.] * 6, "z_med": [0.62] * 6},
+        },
+    }
+    model = OntheflyPhysicsModelLinearShear(
+        config, device="cpu", nside=1, num_samples_prior=4, scalers=scalers,
+    )
+    if smoothing:
+        model.smoothing = True
+        model.small_scale_selection = {"WL": 4, "GC": 16}
+        model.small_scale_smoothers = nn.ModuleList([_Smoother(0.5, True) for _ in range(18)])
+    hard_params = torch.tensor([[0.3, 0.8, 0.05, 70., 0.96, -1., 1e13, 0.]])
+
+    channels, weights, targets = model((torch.zeros(1, 12, 6, 6), torch.tensor([[0, 0, 0]]), hard_params))
+
+    assert len(channels) == len(weights) == 18
+    assert targets.shape == (1, 26)
+    factor = (0.5 if smoothing else 1.0) * (0.01 if scalers else 1.0)
+    for i in range(6):
+        torch.testing.assert_close(weights[i], source_counts[..., i])
+        torch.testing.assert_close(weights[i + 6], (source_counts[..., i] != 0).to(torch.int64))
+        torch.testing.assert_close(weights[i + 12], (lens_counts[..., i] != 0).to(torch.int64))
+        torch.testing.assert_close(channels[i + 6], source_counts[..., i] * factor)
+        torch.testing.assert_close(channels[i + 12], lens_counts[..., i] * factor)
+
+
+def test_shear_forward_keeps_weights_when_normalization_replaces_channels(monkeypatch):
+    model = OntheflyPhysicsModelLinearShear.__new__(OntheflyPhysicsModelLinearShear)
+    nn.Module.__init__(model)
+    model.smoothing = False
+    model.normalizations = True
+    model.scalers = False
+    counts = torch.tensor([[0., 2., 4.]])
+    channels = [torch.ones(1, 3, dtype=torch.complex64), counts]
+    expected_weights = [counts, (counts != 0).to(torch.int64)]
+    targets = torch.ones(1, 2)
+    monkeypatch.setattr(model, "forward_physics", lambda _example: (channels, expected_weights, targets))
+
+    def normalize(inputs, weights):
+        assert weights is expected_weights
+        inputs[1] = inputs[1] / 3
+        return inputs
+
+    monkeypatch.setattr(model, "apply_normalizations", normalize)
+    actual_channels, actual_weights, actual_targets = model(None)
+
+    torch.testing.assert_close(actual_channels[1], counts / 3)
+    assert actual_weights is expected_weights
+    torch.testing.assert_close(actual_weights[0], counts)
+    assert actual_targets is targets
 
 
 @pytest.mark.parametrize("name,class_name", [

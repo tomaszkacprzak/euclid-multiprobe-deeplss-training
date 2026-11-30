@@ -12,9 +12,9 @@ import torch
 
 from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
 from euclid_multiprobe_deeplss_training.networks.smoothing import NestChannelScalecut
-from euclid_multiprobe_deeplss_training.physics.onthefly_linear import OntheflyPhysicsModelLinear
 
-from .utils.config import Config, ConfigPaths, config_paths, load_config
+from .training import load_physics_model_class
+from .utils.config import Config, ConfigPaths, config_paths, load_config, load_pixel_file
 from .utils.logger import get_logger
 
 LOGGER = get_logger(__file__)
@@ -38,10 +38,12 @@ def datastats(config_or_path: ConfigPaths | Mapping[str, Any] | Config) -> list[
     LOGGER.info(f'Using device: {device}')
     config = _coerce_config(config_or_path)
 
-    physics_model = OntheflyPhysicsModelLinear(config.forward_model,
+    physics_model_class = load_physics_model_class(config.training['physics_model'])
+    physics_model = physics_model_class(config.forward_model,
                         scalers=True,
                         device=device,
                         nside=config.forward_model["analysis"]["n_side"],
+                        indices_pixels=load_pixel_file(config.forward_model)[0],
                         **config.training.get('physics_model_args', {})).to(device)
 
     smoothing_model = NestChannelScalecut(nside=config.forward_model["analysis"]["n_side"],
@@ -88,7 +90,7 @@ def _collect_loader_stats(dataloader: Iterable, *, split: str) -> tuple[list[Bat
 
     data_iter = iter(dataloader)
     try:
-        maps, labels, inds = next(data_iter)
+        maps, _weights, labels, inds = next(data_iter)
     except StopIteration:
         return map_stats, label_stats
 
@@ -129,7 +131,7 @@ def _collect_loader_stats(dataloader: Iterable, *, split: str) -> tuple[list[Bat
     ) as prof:
 
         time_start = time.time()
-        for maps, labels, _inds in data_iter:
+        for maps, _weights, labels, _inds in data_iter:
 
             channels = list(maps.unbind(dim=-1)) if isinstance(maps, torch.Tensor) else maps
             LOGGER.debug(f'Batch {batch_count:>4d} map shapes={[tuple(m.shape) for m in channels]}')

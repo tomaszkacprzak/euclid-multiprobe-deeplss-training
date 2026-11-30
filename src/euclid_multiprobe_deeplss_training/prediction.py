@@ -53,6 +53,7 @@ def predict(
         device=device,
         seed=int(time.time()),
         nside=nside,
+        indices_pixels=indices,
         **config.training['physics_model_args'],
     ).to(device)
     validation_loader = OntheflyPipeline(
@@ -100,9 +101,10 @@ def predict(
     while num_examples is None or i < num_examples:
         examples_before_pass = i
         for batch in validation_loader:
-            inputs, labels, inds = batch
+            inputs, weights, labels, inds = batch
             inputs = move_to_device(inputs, device)
-            predictions = model.predict(inputs)
+            weights = move_to_device(weights, device)
+            predictions = model.predict(inputs, weights)
             label_batches.append(labels.detach().cpu())
             inds_batches.append(inds.detach().cpu())
             prediction_batches.append(predictions.detach().cpu())

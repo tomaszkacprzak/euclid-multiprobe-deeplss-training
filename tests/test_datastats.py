@@ -12,9 +12,10 @@ def test_datastats_prints_channel_statistics(monkeypatch, capsys, tmp_path) -> N
     class FakePhysicsModel:
         num_channels = 2
 
-        def __init__(self, forward_model, *, scalers, device, nside):
+        def __init__(self, forward_model, *, scalers, device, nside, indices_pixels):
             assert scalers is True
             assert nside == 1024
+            assert indices_pixels == [0, 1]
             self.forward_model = forward_model
             self.device = device
 
@@ -47,12 +48,18 @@ def test_datastats_prints_channel_statistics(monkeypatch, capsys, tmp_path) -> N
         def __iter__(self):
             yield (
                 torch.tensor([[[1.0, 10.0], [2.0, 20.0]], [[3.0, 30.0], [4.0, 40.0]]]),
+                torch.tensor([[[0.0, 1.0], [2.0, 0.0]], [[3.0, 0.0], [0.0, 4.0]]]),
                 torch.tensor([[0.0, 1.0], [2.0, 5.0]]),
                 torch.tensor([0, 1]),
             )
 
     monkeypatch.setattr(datastats.torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(datastats, "OntheflyPhysicsModelLinear", FakePhysicsModel)
+    def load_physics_model_class(name):
+        assert name == "onthefly_linear_shear"
+        return FakePhysicsModel
+
+    monkeypatch.setattr(datastats, "load_physics_model_class", load_physics_model_class)
+    monkeypatch.setattr(datastats, "load_pixel_file", lambda _config: ([0, 1], None, None, None))
     monkeypatch.setattr(datastats, "NestChannelScalecut", FakeSmoothingModel)
     monkeypatch.setattr(datastats, "OntheflyPipeline", FakePipeline)
     monkeypatch.setattr(datastats, "print_profiler_stats", lambda prof: None)
@@ -60,6 +67,7 @@ def test_datastats_prints_channel_statistics(monkeypatch, capsys, tmp_path) -> N
     batch_stats = datastats.datastats(
         {
             "records_pattern": "records/*.tar",
+            "physics_model": "onthefly_linear_shear",
             "forward_model": {"survey": "euclid", "analysis": {"n_side": 1024, "n_side_down": 128}},
             "batch_size": 1,
             "num_workers": 0,
@@ -96,7 +104,11 @@ def test_datastats_handles_ragged_complex_channels_across_batches(monkeypatch, t
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(datastats, "print_profiler_stats", lambda _prof: None)
     batches = [
-        ([torch.full((size, 2), 1 + 2j), torch.full((size, 4), 3.0)], torch.ones(size, 1), torch.arange(size))
+        (
+            [torch.full((size, 2), 1 + 2j), torch.full((size, 4), 3.0)],
+            [torch.zeros(size, 2), torch.full((size, 4), 0.5)],
+            torch.ones(size, 1), torch.arange(size),
+        )
         for size in (2, 1)
     ]
     map_batches, label_batches = datastats._collect_loader_stats(batches, split="train")

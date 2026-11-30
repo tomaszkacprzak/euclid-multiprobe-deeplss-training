@@ -172,13 +172,13 @@ def plot_channel_maps_from_config(
     )
     batch_iterator = iter(loader)
     try:
-        channels, _targets, indices = next(batch_iterator)
+        channels, _weights, _targets, indices = next(batch_iterator)
     except StopIteration as exc:
         raise ValueError("No training examples were found for plot_channel_maps.") from exc
     finally:
         batch_iterator.close()
     rows = _scalar_channels(channels, config)
-    del loader, physics_model, channels, _targets
+    del loader, physics_model, channels, _weights, _targets
     _save_channel_figure(
         rows, pixels=np.asarray(pixels), nside=nside, output_file=output_file, dpi=dpi,
         sample_indices=indices.detach().cpu().numpy(), config_names=" + ".join(path.name for path in paths),

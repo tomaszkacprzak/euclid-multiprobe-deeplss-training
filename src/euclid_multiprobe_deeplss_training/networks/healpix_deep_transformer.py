@@ -29,5 +29,6 @@ class HealpixDeepNestedHierarchicalLocalWindowTransformer(DeepNestedHierarchical
         """Convert pipeline batch shaped ``(B, P, C)`` to nested transformer input."""
         return batch.movedim(2, 1).contiguous().reshape(batch.shape[0], *self.nested_shape)
 
-    def forward(self, x):
+    def forward(self, x, w=None):
+        """Encode the unweighted maps; ``w`` is accepted for the shared interface."""
         return super().forward(self.batch_flat_to_nested(x))

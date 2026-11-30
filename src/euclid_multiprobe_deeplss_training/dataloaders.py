@@ -25,7 +25,8 @@ class OntheflyPipeline:
 
     A smoother must accept dense ``(batch, pixels, channels)`` inputs and
     weights. Channel lists are stacked at that boundary and restored afterwards.
-    Weights come from ``physics_model.get_weight_maps(inputs)`` after physics.
+    The physics model returns ``(inputs, weights, targets)``. Each batch yields
+    ``(inputs, weights, targets, indices)``, preserving the physics weights.
     """
     def __init__(
         self, webds_pattern, batch_size, physics_model, smoother=None, downsampler=None,
@@ -86,7 +87,7 @@ class OntheflyPipeline:
         # Training needs metadata before constructing its encoder. One-batch
         # diagnostics can skip this extra physics evaluation and allocation.
         if infer_shapes:
-            for inputs, targets, _indices in self.__iter__():
+            for inputs, _weights, targets, _indices in self.__iter__():
                 if isinstance(inputs, torch.Tensor):
                     self.num_channels = inputs.shape[-1]
                     self.num_pixels = inputs.shape[1]
@@ -114,14 +115,13 @@ class OntheflyPipeline:
                     batch = (self.downsampler(batch[0]), batch[1], batch[2])
 
                 # add physics augmentations
-                inputs, targets = self.physics_model(batch)
+                inputs, weights, targets = self.physics_model(batch)
 
                 for i, inp in enumerate(inputs):
                     LOGGER.debug(f"OntheflyPipeline: Batch {batch_count:>6d} inputs[{i}].shape={inp.shape} dtype={inp.dtype}")
                 
                 # Use the statistical weights of the physics channels before smoothing.
                 if self.smoother is not None:
-                    weights = self.physics_model.get_weight_maps(inputs)
                     if isinstance(inputs, (list, tuple)):
                         # The scale-cut layer uses a dense channel axis. Restore
                         # each channel's dtype afterwards, including scalar maps.
@@ -137,6 +137,6 @@ class OntheflyPipeline:
 
             batch_count += 1
 
-            yield inputs, targets, batch[1]
+            yield inputs, weights, targets, batch[1]
 
 
