@@ -642,7 +642,6 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         pairs_filename: str | None = None,
         sub_batch_size: int = 16,
         device: torch.device | str | None = None,
-        preprocess_function: callable | None = None,
         inner_embed_dim: int = 128,
         depth: int = 6,
         num_heads: int = 8,
@@ -657,7 +656,6 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
 
         self.batch_size = batch_size
         self.weighted_correlations = weighted_correlations
-        self.preprocess_function = preprocess_function
         self.embed_dim = int(embed_dim)
         self.num_channels = int(num_channels)
         if self.num_channels <= 0:
@@ -764,11 +762,6 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
                 )
             if weight.is_complex():
                 raise TypeError("Correlation weights must be real-valued.")
-
-        # Physics has already prepared the maps. Keep an explicitly configured
-        # preprocessing callback available without recomputing its weights.
-        if self.preprocess_function is not None:
-            maps = self.preprocess_function(maps)
 
         # if we have a spin2 channels, use everything as complex numbers
         if self.complex_input: # use scalar maps as complex numbers with real component (imag set to zero)
