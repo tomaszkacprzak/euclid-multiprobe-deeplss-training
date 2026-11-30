@@ -14,6 +14,8 @@ If the resume path or any model checkpoint is missing, a warning is logged
 and all models start from scratch, using the normal fresh-run output cleanup.
 As in the single-model trainer, ``max_steps`` counts steps in this invocation
 and resuming does not restore the iterable dataset position.
+Tensor statistics are logged through global step 100; training loss histories
+are sampled every 10 global steps, including after resuming.
 """
 
 from __future__ import annotations
@@ -441,7 +443,8 @@ def train(
                         loss.backward()
                         clip_grad_norm_(state.model_loss.parameters(), settings["grad_clip_max_norm"])
                         state.optimizer.step()
-                        state.train_losses.append(float(loss.detach().cpu()))
+                        if step % 10 == 0:
+                            state.train_losses.append(float(loss.detach().cpu()))
                         losses[name] = single.reduce_mean(loss)
                         if step < 10:
                             single._validate_gradient_flow(state.encoder)
@@ -457,9 +460,10 @@ def train(
                                 current_read - previous_read, current_write - previous_write,
                                 time.perf_counter() - previous_time,
                             ),
-                            **single.get_tensor_stats(maps, "maps"),
-                            **single.get_tensor_stats(labels, "labels"),
                         }
+                        if step <= 100:
+                            shared_logs.update(single.get_tensor_stats(maps, "maps"))
+                            shared_logs.update(single.get_tensor_stats(labels, "labels"))
                     for name, state in states.items():
                         if state.run is not None:
                             state.run.log({
