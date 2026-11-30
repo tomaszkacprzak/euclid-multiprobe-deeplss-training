@@ -131,8 +131,8 @@ def build_encoder(encoder_name: str,
             "num_channels": num_channels,
             "spins": physics_model.channel_spins,
             "embed_dim": embed_dim,
-            "weight_function": physics_model.get_weight_maps,
-            "preprocess_function": physics_model.preprocess_for_correlations,
+            "normalizations": True,
+            "scalers": True,
             "device": device,
         }
         constructor_args.update(encoder_args or {})

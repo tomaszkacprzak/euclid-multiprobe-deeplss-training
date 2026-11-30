@@ -56,7 +56,8 @@ def galaxy_density_to_count(ng_bar, dg, bg):
 class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def __init__(self, conf, 
-                 scalers=False, 
+                 scalers=False,
+                 normalizations=False, 
                  seed=424344, 
                  num_samples_prior=1_000_000, 
                  device=None, 
@@ -99,7 +100,8 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         self.sample_uniform_hi = torch.tensor(2 * math.pi, device=self.device, dtype=torch.float32)
         self.randomize_astro_params = randomize_astro_params
 
-        # scalers
+        # scalers and normalizations
+        self.normalizations = normalizations
         self.scalers = scalers
         if self.scalers:
             self.set_scalers()
@@ -417,6 +419,17 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
             inputs_smoothed[i] = torch.where(weights[i] == 0, 0, inputs_smoothed[i])
        
         return inputs_smoothed
+
+    def apply_normalizations(self, inputs, weights):
+       
+        # next 12 channels are clustering maps, convert to overdensity rho (not density contrast)
+        for i in range(6, 18):
+            
+            weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True) 
+            inputs[i] = inputs[i] / weighted_mean
+
+        return inputs
+
     
     def forward(self, example):
         
@@ -425,29 +438,14 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         if self.smoothing:
             inputs = self.apply_smoothing(inputs, weights)
 
+        if self.normalizations:
+            inputs = self.apply_normalizations(inputs, weights)
+
         if self.scalers:
             inputs, targets = self.apply_scalers(inputs, targets)
 
         return inputs, targets
 
-
-
-
-    def preprocess_for_correlations(self, inputs):
-
-        # first 6 channels are shear maps, subtract the mean
-        # this should work on complex tensors
-        for i in range(6):
-            select = inputs[i] != 0
-            inputs[i] = inputs[i] - inputs[i][select].mean(dim=-1, keepdim=True)
-        
-        # next 12 channels are clustering maps, convert to overdensity rho (not density contrast)
-        for i in range(6, 18):
-            select = inputs[i] != 0
-            inputs[i] = inputs[i] / inputs[i][select].mean(dim=-1, keepdim=True)
-
-        return inputs
-        
 
 
 
