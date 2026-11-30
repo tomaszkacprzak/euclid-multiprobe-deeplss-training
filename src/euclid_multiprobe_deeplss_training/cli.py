@@ -112,48 +112,52 @@ def build_parser() -> argparse.ArgumentParser:
     #
     #####################################################################################
 
-    train_parser = subparsers.add_parser(
-        "train",
-        help="Run training from the configuration file.",
-    )
-    train_parser.add_argument(
-        "--resume-from-checkpoint",
-        type=str,
-        default=None,
-        help="Checkpoint path to resume training from.",
-    )
-    train_parser.add_argument(
-        "--checkpoint-dir",
-        type=str,
-        default=None,
-        help="Directory where training checkpoints are written.",
-    )
-    train_parser.add_argument(
-        "--max-steps",
-        type=int,
-        default=None,
-        help="Maximum number of training steps to run.",
-    )
-    train_parser.add_argument(
-        "--device",
-        type=str,
-        default=None,
-        help="Torch device to train on, such as 'cpu' or 'cuda'.",
-    )
-    train_parser.add_argument(
-        "--wandb-mode",
-        type=str,
-        default=None,
-        choices=("online", "offline", "disabled"),
-        help="Weights & Biases mode for this training run.",
-    )
-    train_parser.add_argument(
-        "--tag",
-        type=str,
-        default='test-run',
-        help="Tag for this training run.",
-    )
-    train_parser.set_defaults(func=_run_train)
+    for command, help_text, handler in (
+        ("train", "Run training from the configuration file.", _run_train),
+        ("train_multi", "Train multiple encoders on shared batches from the configuration file.", _run_train_multi),
+    ):
+        train_parser = subparsers.add_parser(command, help=help_text)
+        train_parser.add_argument(
+            "--resume-from-checkpoint",
+            type=str,
+            default=None,
+            help=(
+                "Group checkpoint directory to resume all models from."
+                if command == "train_multi" else "Checkpoint path to resume training from."
+            ),
+        )
+        train_parser.add_argument(
+            "--checkpoint-dir",
+            type=str,
+            default=None,
+            help="Directory where training checkpoints are written.",
+        )
+        train_parser.add_argument(
+            "--max-steps",
+            type=int,
+            default=None,
+            help="Maximum number of training steps to run.",
+        )
+        train_parser.add_argument(
+            "--device",
+            type=str,
+            default=None,
+            help="Torch device to train on, such as 'cpu' or 'cuda'.",
+        )
+        train_parser.add_argument(
+            "--wandb-mode",
+            type=str,
+            default=None,
+            choices=("online", "offline", "disabled"),
+            help="Weights & Biases mode for this training run.",
+        )
+        train_parser.add_argument(
+            "--tag",
+            type=str,
+            default='test-run',
+            help="Tag for this training run.",
+        )
+        train_parser.set_defaults(func=handler)
 
     #####################################################################################
     #
@@ -375,6 +379,25 @@ def _run_train(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_train_multi(args: argparse.Namespace) -> int:
+    """Run multi-model training from the parsed command line arguments."""
+    if args.config is None:
+        raise ValueError("The train_multi command requires --config.")
+
+    from euclid_multiprobe_deeplss_training.training_multi import train_from_config
+
+    train_from_config(
+        _config_argument(args),
+        resume_from_checkpoint=args.resume_from_checkpoint,
+        checkpoint_dir=args.checkpoint_dir,
+        max_steps=args.max_steps,
+        device=args.device,
+        wandb_mode=args.wandb_mode,
+        tag=args.tag,
+    )
+    return 0
+
+
 def _run_datastats(args: argparse.Namespace) -> int:
     """Print dataset input-map statistics from the parsed command line arguments."""
     if args.config is None:
@@ -495,7 +518,7 @@ def _expand_config_arguments(argv: list[str]) -> list[str]:
     before parsing. Repeated ``--config`` options continue to work directly.
     """
     commands = {
-        "info", "webdataset", "train", "predict", "likelihood", "datastats",
+        "info", "webdataset", "train", "train_multi", "predict", "likelihood", "datastats",
         "plot_channel_maps", "modelprofile", "calccls", "calccorrs",
     }
     expanded: list[str] = []
