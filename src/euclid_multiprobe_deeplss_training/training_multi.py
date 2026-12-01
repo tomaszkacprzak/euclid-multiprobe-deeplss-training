@@ -540,7 +540,7 @@ def train(
                                         **single.log_selected_gradient_histograms(state.encoder),
                                     }, step=step)
                             LOGGER.info(
-                                f"Train {name:>30s} epoch={epoch:>3d} step={step:>5d} loss={mean_loss: .8e} "
+                                f"Train {name:>10s} epoch={epoch:>3d} step={step:>5d} loss={mean_loss: .8e} "
                                 f"time_elapsed={LOGGER.timer.elapsed('10steps')}",
                             )
                         LOGGER.timer.reset("10steps")
