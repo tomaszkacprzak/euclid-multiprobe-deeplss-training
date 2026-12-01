@@ -14,6 +14,11 @@ If the resume path or any model checkpoint is missing, a warning is logged
 and all models start from scratch, using the normal fresh-run output cleanup.
 As in the single-model trainer, ``max_steps`` counts steps in this invocation
 and resuming does not restore the iterable dataset position.
+Losses are averaged over reporting windows and across ranks every 10 global
+steps. Windows span epochs; after resuming they contain only new steps, and
+an unfinished final window is not recorded. Tensor statistics are logged at
+reporting steps through step 100. Rank zero samples I/O every 100 steps and
+gradient diagnostics every 1000 steps when W&B is active.
 """
 
 from __future__ import annotations
@@ -34,11 +39,16 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.nn.utils import clip_grad_norm_
 
 from . import training as single
+from .networks.mse_loss import MSEModel
 from .utils.config import Config, ConfigPaths, config_paths, load_config
 from .utils.logger import get_logger
 
 LOGGER = get_logger(__file__)
 TrainingConfig = Config
+
+_LOSS_LOG_EVERY_STEPS = 10
+_IO_STATS_EVERY_STEPS = 100
+_GRADIENT_STATS_EVERY_STEPS = 1000
 
 _MODEL_KEYS = {
     "name", "encoder_name", "embed_dim", "encoder_args",
@@ -204,10 +214,18 @@ def evaluate(
         for name, model in models.items():
             # Rebuild containers for every call: preprocessing may replace
             # channel-list entries. Tensor storage and channel dtypes stay shared.
-            loss = model(single.move_to_device(inputs, device), single.move_to_device(weights, device), targets)
+            if type(model) is not MSEModel:
+                # Other losses (including subclasses with custom forward logic)
+                # still need their configured loss pass before prediction.
+                loss = float(model(
+                    single.move_to_device(inputs, device), single.move_to_device(weights, device), targets,
+                ).detach().cpu())
             predictions = model.predict(single.move_to_device(inputs, device), single.move_to_device(weights, device))
-            losses[name].append(float(loss.detach().cpu()))
-            prediction_losses[name].append(float(F.mse_loss(predictions, targets).detach().cpu()))
+            prediction_loss = float(F.mse_loss(predictions, targets).detach().cpu())
+            if type(model) is MSEModel:
+                loss = prediction_loss
+            losses[name].append(loss)
+            prediction_losses[name].append(prediction_loss)
             prediction_batches[name].append(predictions.detach().cpu())
         target_batches.append(targets.detach().cpu())
         examples_seen += targets.shape[0]
@@ -242,6 +260,31 @@ class _ModelState:
     validation_losses: list[float] = field(default_factory=list)
     run: Any = None
     wandb_info: dict[str, Any] | None = None
+
+
+def _exclude_static_ddp_buffers(model: nn.Module) -> set[str]:
+    """Exclude fixed Nestcorr geometry from DDP broadcasts, keeping checkpoint keys.
+
+    Nestcorr's buffers describe geometry loaded identically on every rank.
+    BatchNorm and running-median buffers outside the correlator remain under
+    DDP's normal synchronization. Match tensor identities to handle aliases
+    and modules registered at more than one path.
+    """
+    from nestcorr.nestcorr import NestcorrBase
+
+    geometry_buffer_ids = {
+        id(buffer)
+        for module in model.modules()
+        if isinstance(module, NestcorrBase)
+        for buffer in module.buffers()
+    }
+    names = {name for name, buffer in model.named_buffers() if id(buffer) in geometry_buffer_ids}
+    if names:
+        ignored = set(getattr(model, "_ddp_params_and_buffers_to_ignore", ()))
+        # PyTorch exposes selective exclusion through this internal helper;
+        # disabling all buffer broadcasts would also affect running statistics.
+        DDP._set_params_and_buffers_to_ignore_for_model(model, ignored | names)
+    return names
 
 
 def _save_checkpoints(states: Mapping[str, _ModelState], step: int, *, include_step: bool) -> None:
@@ -388,6 +431,9 @@ def train(
                 loss_args=model_settings["loss_args"],
             ).to(device)
             if ddp_enabled and any(parameter.requires_grad for parameter in model_loss.parameters()):
+                ignored_buffers = _exclude_static_ddp_buffers(model_loss)
+                if ignored_buffers:
+                    LOGGER.info(f"Model {name}: excluded {len(ignored_buffers)} fixed geometry buffers from DDP synchronization")
                 kwargs = {"device_ids": [local_rank], "output_device": local_rank} if device.type == "cuda" else {}
                 model_loss = DDP(model_loss, **kwargs)
             optimizer = torch.optim.AdamW(model_loss.parameters(), lr=model_settings["learning_rate"], weight_decay=1e-4)
@@ -416,6 +462,12 @@ def train(
 
         train_examples_seen = 0
         train_timer = single.Timer()
+        loss_sums = None
+        loss_window_steps = 0
+        has_wandb = single._is_main_process() and any(state.run is not None for state in states.values())
+        if has_wandb:
+            previous_read, previous_write = single.tree_io_counters()
+            previous_io_time = time.perf_counter()
         LOGGER.info(f"Training loop starting with num_epochs={settings['num_epochs']} batch_size={settings['batch_size']}")
         for epoch in range(settings["num_epochs"] or 10**12):
             with torch.profiler.record_function("training_loop"):
@@ -424,9 +476,7 @@ def train(
                 for maps, weights, labels, _indices in loader_training:
                     step += 1
                     session_step += 1
-                    previous_time = time.perf_counter()
-                    previous_read, previous_write = single.tree_io_counters()
-                    losses = {}
+                    batch_losses = []
                     for name, state in states.items():
                         state.model_loss.train()
                         state.optimizer.zero_grad(set_to_none=True)
@@ -441,42 +491,58 @@ def train(
                         loss.backward()
                         clip_grad_norm_(state.model_loss.parameters(), settings["grad_clip_max_norm"])
                         state.optimizer.step()
-                        state.train_losses.append(float(loss.detach().cpu()))
-                        losses[name] = single.reduce_mean(loss)
+                        batch_losses.append(loss.detach())
                         if step < 10:
                             single._validate_gradient_flow(state.encoder)
 
+                    # No metric collectives or CPU scalar transfers between
+                    # reports. Keep every model's loss in one device vector.
+                    batch_losses = torch.stack(batch_losses)
+                    if loss_sums is None:
+                        loss_sums = batch_losses
+                    else:
+                        loss_sums.add_(batch_losses)
+                    loss_window_steps += 1
                     train_examples_seen += labels.shape[0]
                     train_timer.stop()
-                    shared_logs = {}
-                    if any(state.run is not None for state in states.values()):
-                        current_read, current_write = single.tree_io_counters()
-                        shared_logs = {
-                            **single.get_examples_stats(train_examples_seen, train_timer.elapsed()),
-                            **single.get_io_stats(
-                                current_read - previous_read, current_write - previous_write,
-                                time.perf_counter() - previous_time,
-                            ),
-                            **single.get_tensor_stats(maps, "maps"),
-                            **single.get_tensor_stats(labels, "labels"),
-                        }
-                    for name, state in states.items():
-                        if state.run is not None:
-                            state.run.log({
-                                "Train/loss": losses[name].item(), "step": step,
-                                "learning_rate": state.optimizer.param_groups[0]["lr"], **shared_logs,
-                            }, step=step)
-                            if step % 100 == 0:
+
+                    if step % _LOSS_LOG_EVERY_STEPS == 0:
+                        # Every rank participates, even when only rank zero has
+                        # W&B runs. Gradients continue synchronizing each step.
+                        mean_losses = single.reduce_mean(loss_sums / loss_window_steps).cpu().tolist()
+                        loss_sums.zero_()
+                        loss_window_steps = 0
+                        shared_logs = {}
+                        if has_wandb:
+                            shared_logs.update(single.get_examples_stats(train_examples_seen, train_timer.elapsed()))
+                            if step % _IO_STATS_EVERY_STEPS == 0:
+                                current_read, current_write = single.tree_io_counters()
+                                current_time = time.perf_counter()
+                                shared_logs.update(single.get_io_stats(
+                                    current_read - previous_read, current_write - previous_write,
+                                    current_time - previous_io_time,
+                                ))
+                                previous_read, previous_write = current_read, current_write
+                                previous_io_time = current_time
+                            if step <= 100:
+                                shared_logs.update(single.get_tensor_stats(maps, "maps"))
+                                shared_logs.update(single.get_tensor_stats(labels, "labels"))
+                        for (name, state), mean_loss in zip(states.items(), mean_losses, strict=True):
+                            state.train_losses.append(mean_loss)
+                            if has_wandb and state.run is not None:
                                 state.run.log({
-                                    **single.get_gradient_stats(state.encoder, log_per_parameter=False),
-                                    **single.log_selected_gradient_histograms(state.encoder),
+                                    "Train/loss": mean_loss, "step": step,
+                                    "learning_rate": state.optimizer.param_groups[0]["lr"], **shared_logs,
                                 }, step=step)
-                        if step % 10 == 0:
+                                if step % _GRADIENT_STATS_EVERY_STEPS == 0:
+                                    state.run.log({
+                                        **single.get_gradient_stats(state.encoder, log_per_parameter=False),
+                                        **single.log_selected_gradient_histograms(state.encoder),
+                                    }, step=step)
                             LOGGER.info(
-                                f"Train {name:>30s} epoch={epoch:>3d} step={step:>5d} loss={losses[name].item(): .8e} "
+                                f"Train {name:>30s} epoch={epoch:>3d} step={step:>5d} loss={mean_loss: .8e} "
                                 f"time_elapsed={LOGGER.timer.elapsed('10steps')}",
                             )
-                    if step % 10 == 0:
                         LOGGER.timer.reset("10steps")
 
                     if (
