@@ -473,7 +473,7 @@ def train(
                                 }, step=step)
                         if step % 10 == 0:
                             LOGGER.info(
-                                f"Train {name} epoch={epoch:>3d} step={step:>5d} loss={losses[name].item(): .8e} "
+                                f"Train {name:>30s} epoch={epoch:>3d} step={step:>5d} loss={losses[name].item(): .8e} "
                                 f"time_elapsed={LOGGER.timer.elapsed('10steps')}",
                             )
                     if step % 10 == 0:
