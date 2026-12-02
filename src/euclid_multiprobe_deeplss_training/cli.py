@@ -224,6 +224,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     datastats_parser.set_defaults(func=_run_datastats)
 
+    #####################################################################################
+    #
+    # modelprofile
+    #
+    #####################################################################################
+
     modelprofile_parser = subparsers.add_parser(
         "modelprofile",
         help="Profile nested-transformer forward passes on input dataset batches.",
