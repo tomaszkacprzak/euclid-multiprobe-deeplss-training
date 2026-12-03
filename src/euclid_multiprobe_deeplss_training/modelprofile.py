@@ -20,7 +20,7 @@ from .utils.logger import get_logger
 LOGGER = get_logger(__file__)
 
 PROFILE_STAGES = ("loader", "forward", "backward", "all")
-_MAX_PROFILED_BATCHES = 20
+_MAX_PROFILED_BATCHES = 100
 
 
 def modelprofile(

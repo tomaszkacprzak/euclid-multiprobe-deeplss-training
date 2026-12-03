@@ -46,8 +46,8 @@ from .utils.logger import get_logger
 LOGGER = get_logger(__file__)
 TrainingConfig = Config
 
-_LOSS_LOG_EVERY_STEPS = 10
-_IO_STATS_EVERY_STEPS = 100
+_LOSS_LOG_EVERY_STEPS = 20
+_IO_STATS_EVERY_STEPS = 1000
 _GRADIENT_STATS_EVERY_STEPS = 1000
 
 _MODEL_KEYS = {
