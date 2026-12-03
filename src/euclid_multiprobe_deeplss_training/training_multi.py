@@ -427,7 +427,7 @@ def train(
 
             encoder = build_encoder(
                 model_settings["encoder_name"], 
-                num_input_maps=physics_model.num_channels,
+                num_input_maps=physics_model.num_maps,
                 embed_dim=model_settings["embed_dim"], 
                 num_pixels=loader_training.num_pixels,
                 nside=nside, 
