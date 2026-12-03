@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as F
 from nestcorr.nestcorr import NestcorrFastFootprint
 from nestcorr.pairs import get_pairs_filename
-from .common import RunningMedMadScaler
+from .common import RunningAvgStdScaler
 from torch import Tensor, nn
 
 from euclid_multiprobe_deeplss_training.utils import logger
@@ -596,7 +596,7 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
 
 
         # scaler
-        self.scaler = RunningMedMadScaler(num_channels=self.num_channel_pairs, per_sample=True)
+        self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True)
 
         # flattener
         self.flattener = FlattenChannels()
