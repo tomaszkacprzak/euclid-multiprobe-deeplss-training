@@ -308,6 +308,7 @@ def _profile_stages(
 
     run_forward = stage in ("forward", "backward", "all")
     run_backward = stage in ("backward", "all")
+    run_loader_only = stage[0] == 'loader'
 
     outputs: list[torch.Tensor] = []
     prof_schedule = schedule(wait=2, warmup=2, active=5, repeat=1)
@@ -342,6 +343,9 @@ def _profile_stages(
                     maps, weights, labels, _indices = next(iterator)
                 except StopIteration:
                     break
+            
+            if run_loader_only:
+                torch.cuda.synchronize()
 
             LOGGER.debug(
                 "Batch encoder input shapes=%s size=%.2f MB",
@@ -358,6 +362,7 @@ def _profile_stages(
             elif run_forward:
                 with torch.no_grad(), torch.profiler.record_function("stage/forward"):
                     loss = model(maps, weights, labels)
+                torch.cuda.synchronize()
 
             if run_forward or run_backward:
                 # Accumulate the loss on device, as training_multi does, so the
