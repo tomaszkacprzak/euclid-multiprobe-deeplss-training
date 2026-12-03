@@ -238,7 +238,7 @@ def test_modelprofile_forward_stage_collects_losses(monkeypatch):
 
     outputs = modelprofile.modelprofile(_modelprofile_config(), stage="forward")
 
-    assert [tuple(output.shape) for output in outputs] == [(), ()]
+    assert [tuple(output.shape) for output in outputs] == [()]
     assert pipeline_kwargs["infer_shapes"] is True
 
 
@@ -269,7 +269,7 @@ def test_modelprofile_backward_stage_produces_gradients(monkeypatch):
     monkeypatch.setattr(modelprofile, "build_loss", build_loss)
     outputs = modelprofile.modelprofile(_modelprofile_config(), stage="backward")
 
-    assert len(outputs) == 2
+    assert len(outputs) == 1
     assert captured["model"].recorded_grads
     assert any(torch.count_nonzero(gradient) > 0 for gradient in captured["model"].recorded_grads)
 
@@ -279,7 +279,7 @@ def test_modelprofile_all_stage_profiles_loader_forward_and_backward(monkeypatch
 
     outputs = modelprofile.modelprofile(_modelprofile_config(), stage="all")
 
-    assert len(outputs) == 2
+    assert len(outputs) == 1
     assert pipeline_kwargs["infer_shapes"] is True
 
 
@@ -305,4 +305,4 @@ def test_modelprofile_passes_channel_lists_to_configured_encoder(monkeypatch):
 
     outputs = modelprofile.modelprofile(_modelprofile_config(), stage="forward")
 
-    assert len(outputs) == 2
+    assert len(outputs) == 1

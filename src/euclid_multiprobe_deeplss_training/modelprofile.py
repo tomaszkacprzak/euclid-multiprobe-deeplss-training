@@ -300,7 +300,9 @@ def _profile_stages(
     """Profile the requested pipeline stages for a bounded number of batches.
 
     Besides the per-stage profiler report, this measures the wall-clock time of
-    the whole batch loop and reports the time per processed example.
+    the whole batch loop and reports the time per processed example. Per-step
+    losses are averaged over the profiling window and returned as a
+    single-element list (empty for the loader-only stage).
     """
     from torch.profiler import ProfilerActivity, profile, schedule, tensorboard_trace_handler
 
@@ -324,6 +326,7 @@ def _profile_stages(
 
     iterator = iter(dataloader)
     num_batches = 0
+    loss_sums: torch.Tensor | None = None
     start_time = time.perf_counter()
     with profile(
         activities=profiler_activities,
@@ -348,15 +351,19 @@ def _profile_stages(
 
             if run_backward:
                 with torch.profiler.record_function("stage/forward"):
-                    output = model(maps, weights, labels)
+                    loss = model(maps, weights, labels)
                 with torch.profiler.record_function("stage/backward"):
-                    output.backward()
+                    loss.backward()
                 model.zero_grad(set_to_none=True)
-                outputs.append(output.detach().cpu())
             elif run_forward:
                 with torch.no_grad(), torch.profiler.record_function("stage/forward"):
-                    output = model(maps, weights, labels)
-                outputs.append(output.detach().cpu())
+                    loss = model(maps, weights, labels)
+
+            if run_forward or run_backward:
+                # Accumulate the loss on device, as training_multi does, so the
+                # batch loop does not transfer a loss to the host every step.
+                detached_loss = loss.detach()
+                loss_sums = detached_loss if loss_sums is None else loss_sums + detached_loss
 
             if should_print_specification:
                 for handle in specification_hooks:
@@ -374,7 +381,19 @@ def _profile_stages(
             torch.cuda.synchronize()
     total_time = time.perf_counter() - start_time
 
+    # Average the per-step losses over the profiling window, like training_multi.
+    mean_loss = (
+        loss_sums / num_batches
+        if loss_sums is not None and num_batches > 0
+        else None
+    )
+    if mean_loss is not None:
+        outputs.append(mean_loss.detach().cpu())
+
     print_profiler_stats(prof)
+
+    if mean_loss is not None:
+        print(f"Average loss over {num_batches} batches: {mean_loss.item():.6e}")
 
     num_examples = batch_size * num_batches
     if num_examples > 0:
