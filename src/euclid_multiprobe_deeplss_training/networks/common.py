@@ -11,6 +11,149 @@ from torch import Tensor
 GAUSSIAN_MAD_TO_STD = 1.482602218505602
 
 
+class RunningdAvgStdScaler(nn.Module):
+    r"""Per-channel robust shift/scale using a running average and standard deviation.
+
+        y = (x - avg_c) / max(std_scale * std_c, eps)          x: (B, N, C)
+
+    Running statistics (buffers, no gradients, updated ONLY in training):
+        window=None -> exact cumulative average of the per-batch statistics
+        window=K    -> average over the last K per-batch statistics
+
+    In eval() the two buffers are frozen and only read.
+    """
+
+    def __init__(
+        self,
+        num_channels: int,
+        eps: float = 1e-6,
+        std_scale: float = 1.0,
+        per_sample: bool = False,
+        window: Optional[int] = None,
+    ) -> None:
+        super().__init__()
+
+        if not isinstance(num_channels, int) or num_channels <= 0:
+            raise ValueError("num_channels must be a positive integer")
+        if not math.isfinite(eps) or eps <= 0:
+            raise ValueError("eps must be finite and positive")
+        if not math.isfinite(std_scale) or std_scale <= 0:
+            raise ValueError("std_scale must be finite and positive")
+        if window is not None and (not isinstance(window, int) or window <= 0):
+            raise ValueError("window must be None or a positive integer")
+
+        self.num_channels = num_channels
+        self.eps = float(eps)
+        self.std_scale = float(std_scale)
+        self.per_sample = bool(per_sample)
+        self.window = window
+
+        # Identity before the first training batch: median 0 and the MAD a
+        # standardised Gaussian channel would have, so mad_scale * mad == 1.
+        self.register_buffer("running_avg", torch.zeros(num_channels))
+        self.register_buffer("running_std", torch.full((num_channels,), 1.0 / self.std_scale))
+        self.register_buffer("num_batches_tracked", torch.zeros((), dtype=torch.long))
+
+        if window is not None:
+            self.register_buffer("avg_history", torch.zeros(window, num_channels))
+            self.register_buffer("std_history", torch.zeros(window, num_channels))
+
+    # ------------------------------------------------------------------ helpers
+    @staticmethod
+    def _to_work(x: Tensor) -> Tensor:
+        """Statistics in fp32 (median sorts values; half precision is far too coarse)."""
+        return x.float() if x.dtype in (torch.float16, torch.bfloat16) else x
+
+    @torch.no_grad()
+    def reset_running_stats(self) -> None:
+        self.running_med.zero_()
+        self.running_std.fill_(1.0 / self.std_scale)
+        self.num_batches_tracked.zero_()
+        if self.window is not None:
+            self.avg_history.zero_()
+            self.std_history.zero_()
+
+    @torch.no_grad()
+    def _batch_stats(self, work: Tensor) -> Tuple[Tensor, Tensor]:
+        """Per-channel (average, standard deviation) of this batch. work: (B, N, C) in fp32/fp64."""
+        if self.per_sample:
+            avg = work.mean(dim=1).values                              # (B, C)
+            std = work.std(dim=1).values   # (B, C)
+            return avg.mean(dim=0).values, std.mean(dim=0).values
+        flat = work.flatten(0, 1)                                        # (B*N, C)
+        avg = flat.mean(dim=0).values                                  # (C,)
+        std = (flat - avg).abs().mean(dim=0).values                    # (C,)
+        return avg, std
+
+    # -------------------------------------------------------- training-only update
+    @torch.no_grad()
+    def update_running_stats(self, x: Tensor) -> None:
+        """Refresh running average/standard deviation from one batch. Never called outside training."""
+        assert self.training, "running stats are only modifiable in training mode"
+
+        batch_avg, batch_std = self._batch_stats(self._to_work(x))
+        batch_avg = batch_avg.to(self.running_avg.dtype)
+        batch_std = batch_std.to(self.running_std.dtype)
+
+        self.num_batches_tracked.add_(1)
+        t = int(self.num_batches_tracked)
+
+        if self.window is None:
+            # exact cumulative average:  r_t = r_{t-1} + (m_t - r_{t-1}) / t
+            self.running_avg.add_((batch_avg - self.running_avg) / t)
+            self.running_std.add_((batch_std - self.running_std) / t)
+        else:
+            k = self.window
+            slot = (t - 1) % k
+            self.avg_history[slot] = batch_avg
+            self.std_history[slot] = batch_std
+            n = min(t, k)
+            # torch.median returns the lower of the two middle values for even n,
+            # so prefer an odd window. Use torch.quantile(q=0.5) for the
+            # interpolated median instead.
+            self.running_med.copy_(self.med_history[:n].median(dim=0).values)
+            self.running_mad.copy_(self.mad_history[:n].median(dim=0).values)
+
+    # ------------------------------------------------------------------- forward
+    def forward(self, x: Tensor) -> Tensor:
+        if x.ndim != 3 or x.shape[-1] != self.num_channels:
+            raise ValueError(
+                f"Expected (B, N, {self.num_channels}), got {tuple(x.shape)}."
+            )
+        if not x.is_floating_point():
+            raise TypeError("x must be a floating-point tensor.")
+        if x.shape[0] == 0 or x.shape[1] == 0:
+            raise ValueError("Batch and pixel dimensions must be nonempty.")
+        if x.device != self.running_avg.device:
+            raise ValueError(
+                "Move the module to x.device using module.to(x.device)."
+            )
+
+        work = self._to_work(x)
+
+        if self.training:                      # requirement 3: update only here
+            self.update_running_stats(x)
+        elif self.num_batches_tracked.item() == 0:
+            warnings.warn(
+                "RunningdAvgStdScaler is untrained; using its identity "
+                "initialisation (average 0, std_scale * std == 1).",
+                stacklevel=2,
+            )
+
+        # requirement 4: in eval() these are read-only frozen buffers
+        avg = self.running_avg.to(dtype=work.dtype)                    # (C,)
+        scale = (self.std_scale * self.running_std.to(dtype=work.dtype))
+        scale = scale.clamp_min(self.eps)
+
+        return ((work - avg) / scale).to(dtype=x.dtype)
+
+    def extra_repr(self) -> str:
+        return (
+            f"num_channels={self.num_channels}, eps={self.eps}, "
+            f"std_scale={self.std_scale}, per_sample={self.per_sample}, "
+            f"window={self.window}"
+        )
+
 class RunningMedMadScaler(nn.Module):
     r"""Per-channel robust shift/scale using a running median and MAD.
 
@@ -57,16 +200,12 @@ class RunningMedMadScaler(nn.Module):
 
         # Identity before the first training batch: median 0 and the MAD a
         # standardised Gaussian channel would have, so mad_scale * mad == 1.
-        self.register_buffer("running_median", torch.zeros(num_channels))
-        self.register_buffer(
-            "running_mad", torch.full((num_channels,), 1.0 / self.mad_scale)
-        )
-        self.register_buffer(
-            "num_batches_tracked", torch.zeros((), dtype=torch.long)
-        )
+        self.register_buffer("running_med", torch.zeros(num_channels))
+        self.register_buffer("running_mad", torch.full((num_channels,), 1.0 / self.mad_scale))
+        self.register_buffer("num_batches_tracked", torch.zeros((), dtype=torch.long))
 
         if window is not None:
-            self.register_buffer("median_history", torch.zeros(window, num_channels))
+            self.register_buffer("med_history", torch.zeros(window, num_channels))
             self.register_buffer("mad_history", torch.zeros(window, num_channels))
 
     # ------------------------------------------------------------------ helpers
@@ -77,11 +216,11 @@ class RunningMedMadScaler(nn.Module):
 
     @torch.no_grad()
     def reset_running_stats(self) -> None:
-        self.running_median.zero_()
+        self.running_med.zero_()
         self.running_mad.fill_(1.0 / self.mad_scale)
         self.num_batches_tracked.zero_()
         if self.window is not None:
-            self.median_history.zero_()
+            self.med_history.zero_()
             self.mad_history.zero_()
 
     @torch.no_grad()
@@ -103,7 +242,7 @@ class RunningMedMadScaler(nn.Module):
         assert self.training, "running stats are only modifiable in training mode"
 
         batch_med, batch_mad = self._batch_stats(self._to_work(x))
-        batch_med = batch_med.to(self.running_median.dtype)
+        batch_med = batch_med.to(self.running_med.dtype)
         batch_mad = batch_mad.to(self.running_mad.dtype)
 
         self.num_batches_tracked.add_(1)
@@ -111,18 +250,18 @@ class RunningMedMadScaler(nn.Module):
 
         if self.window is None:
             # exact cumulative average:  r_t = r_{t-1} + (m_t - r_{t-1}) / t
-            self.running_median.add_((batch_med - self.running_median) / t)
+            self.running_med.add_((batch_med - self.running_med) / t)
             self.running_mad.add_((batch_mad - self.running_mad) / t)
         else:
             k = self.window
             slot = (t - 1) % k
-            self.median_history[slot] = batch_med
+            self.med_history[slot] = batch_med
             self.mad_history[slot] = batch_mad
             n = min(t, k)
             # torch.median returns the lower of the two middle values for even n,
             # so prefer an odd window. Use torch.quantile(q=0.5) for the
             # interpolated median instead.
-            self.running_median.copy_(self.median_history[:n].median(dim=0).values)
+            self.running_med.copy_(self.med_history[:n].median(dim=0).values)
             self.running_mad.copy_(self.mad_history[:n].median(dim=0).values)
 
     # ------------------------------------------------------------------- forward
@@ -135,7 +274,7 @@ class RunningMedMadScaler(nn.Module):
             raise TypeError("x must be a floating-point tensor.")
         if x.shape[0] == 0 or x.shape[1] == 0:
             raise ValueError("Batch and pixel dimensions must be nonempty.")
-        if x.device != self.running_median.device:
+        if x.device != self.running_med.device:
             raise ValueError(
                 "Move the module to x.device using module.to(x.device)."
             )
@@ -146,13 +285,13 @@ class RunningMedMadScaler(nn.Module):
             self.update_running_stats(x)
         elif self.num_batches_tracked.item() == 0:
             warnings.warn(
-                "RunningMedianMadScaler is untrained; using its identity "
+                "RunningMedMadScaler is untrained; using its identity "
                 "initialisation (median 0, mad_scale * mad == 1).",
                 stacklevel=2,
             )
 
         # requirement 4: in eval() these are read-only frozen buffers
-        median = self.running_median.to(dtype=work.dtype)                    # (C,)
+        median = self.running_med.to(dtype=work.dtype)                    # (C,)
         scale = (self.mad_scale * self.running_mad.to(dtype=work.dtype))
         scale = scale.clamp_min(self.eps)
 

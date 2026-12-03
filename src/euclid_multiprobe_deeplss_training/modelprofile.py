@@ -12,7 +12,6 @@ import torch
 from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
 from euclid_multiprobe_deeplss_training.networks.builder import build_encoder, build_loss
 
-from .datastats import print_profiler_stats
 from .training import iter_tensors, load_physics_model_class
 from .utils.config import Config, ConfigPaths, config_paths, load_config, load_pixel_file
 from .utils.logger import get_logger
@@ -20,6 +19,7 @@ from .utils.logger import get_logger
 LOGGER = get_logger(__file__)
 
 _MAX_PROFILED_BATCHES = 100
+_STAGE_PREFIX = "stage/"
 
 
 def modelprofile(
@@ -164,6 +164,67 @@ def modelprofile_from_config(config_path: ConfigPaths) -> None:
     paths = config_paths(config_path)
     raw_config = load_config(paths)
     return modelprofile(raw_config)
+
+
+def print_profiler_stats(prof: Any, num_rows: int = 20) -> None:
+    """Print per-event profiler statistics.
+
+    Every ``stage/`` entry is always printed, independently of its execution
+    time, so the custom stage ranges are never hidden by the top-``num_rows``
+    cutoff. Afterwards the heaviest remaining events by self device time are
+    printed.
+    """
+
+    def ms(us: float) -> float:
+        return us / 1000.0
+
+    def event_attr(evt: Any, name: str, default: Any = 0) -> Any:
+        return getattr(evt, name, default)
+
+    events = list(prof.key_averages())
+    total_self_device = sum(
+        event_attr(e, "self_device_time_total", 0) for e in events
+    )
+
+    def is_stage(evt: Any) -> bool:
+        return str(event_attr(evt, "key", "")).startswith(_STAGE_PREFIX)
+
+    stage_events = sorted(
+        (e for e in events if is_stage(e)),
+        key=lambda e: event_attr(e, "self_device_time_total", 0),
+        reverse=True,
+    )
+    other_events = sorted(
+        (e for e in events if not is_stage(e)),
+        key=lambda e: event_attr(e, "self_device_time_total", 0),
+        reverse=True,
+    )
+
+    for i, evt in enumerate(stage_events + other_events[:num_rows], start=1):
+        self_device = event_attr(evt, "self_device_time_total", 0)
+        device_total = event_attr(evt, "device_time_total", 0)
+
+        pct = (
+            100.0 * self_device / total_self_device
+            if total_self_device > 0
+            else 0.0
+        )
+
+        print(f"\n================================================================ Event #{i}")
+        print(f"Name: {event_attr(evt, 'key', '<unknown>')}")
+        print()
+        print(f"Self device: {ms(self_device):.3f} ms")
+        print(f"Self device %: {pct:.2f}%")
+        print(f"Device total: {ms(device_total):.3f} ms")
+        print(f"CPU total: {ms(event_attr(evt, 'cpu_time_total', 0)):.3f} ms")
+        print(f"Self CPU: {ms(event_attr(evt, 'self_cpu_time_total', 0)):.3f} ms")
+        print(f"Calls: {event_attr(evt, 'count', 0)}")
+        print(f"CPU mem: {event_attr(evt, 'cpu_memory_usage', 0) / 1024**2:.2f} MB")
+        print(f"Self CPU mem: {event_attr(evt, 'self_cpu_memory_usage', 0) / 1024**2:.2f} MB")
+        print(f"Device mem: {event_attr(evt, 'device_memory_usage', 0) / 1024**2:.2f} MB")
+        print(f"Self device mem: {event_attr(evt, 'self_device_memory_usage', 0) / 1024**2:.2f} MB")
+
+    print()
 
 
 def _profile_stages(
