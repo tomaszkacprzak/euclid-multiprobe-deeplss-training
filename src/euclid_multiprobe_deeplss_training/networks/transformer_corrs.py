@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from nestcorr.nestcorr import NestcorrFastFootprint
 from nestcorr.pairs import get_pairs_filename
+from .common import RunningMedMadScaler
 from torch import Tensor, nn
 
 from euclid_multiprobe_deeplss_training.utils import logger
@@ -17,96 +18,6 @@ LOGGER = logger.get_logger(__file__)
 
 
 
-class RunningMedianAsinh(nn.Module):
-    """
-    Apply asinh(x / running_median) to a finite floating-point tensor.
-
-    Input/output shape:
-        (batch_size, num_pixels, num_channels)
-
-    Training:
-        1. Compute each sample's median along the pixel axis.
-        2. Average those medians across the batch.
-        3. Update the cumulative average across training batches.
-        4. Transform the input using the updated running statistic.
-
-    Evaluation:
-        Transform the input using the stored statistic without updating it.
-    """
-
-    def __init__(self, num_channels: int, eps: float = 1e-6) -> None:
-        super().__init__()
-
-        if not isinstance(num_channels, int) or num_channels <= 0:
-            raise ValueError("num_channels must be a positive integer.")
-        if not math.isfinite(eps) or eps <= 0:
-            raise ValueError("eps must be finite and positive.")
-
-        self.num_channels = num_channels
-        self.eps = eps
-
-        self.register_buffer("running_median", torch.zeros(num_channels))
-        self.register_buffer(
-            "num_batches_tracked",
-            torch.tensor(0, dtype=torch.long),
-        )
-
-    @torch.no_grad()
-    def reset_running_stats(self) -> None:
-        self.running_median.zero_()
-        self.num_batches_tracked.zero_()
-
-    def forward(self, x: Tensor) -> Tensor:
-        if x.ndim != 3 or x.shape[-1] != self.num_channels:
-            raise ValueError(
-                f"Expected (B, P, {self.num_channels}), got {tuple(x.shape)}."
-            )
-        if not x.is_floating_point():
-            raise TypeError("x must be a floating-point tensor.")
-        if x.shape[0] == 0 or x.shape[1] == 0:
-            raise ValueError("Batch and pixel dimensions must be nonempty.")
-        if x.device != self.running_median.device:
-            raise ValueError(
-                "Move the module to x.device using module.to(x.device)."
-            )
-
-        # Avoid doing the division in float16/bfloat16.
-        work = (
-            x.float()
-            if x.dtype in (torch.float16, torch.bfloat16)
-            else x
-        )
-
-        if self.training:
-            # Statistics are not part of the gradient computation.
-            with torch.no_grad():
-                sample_medians = work.median(dim=1).values  # (B, C)
-                batch_median = sample_medians.mean(dim=0)   # (C,)
-                batch_median = batch_median.to(self.running_median.dtype)
-
-                self.num_batches_tracked.add_(1)
-
-                # Cumulative average: r_t = r_(t-1) + (m_t - r_(t-1)) / t
-                self.running_median.add_(
-                    (batch_median - self.running_median)
-                    / self.num_batches_tracked
-                )
-
-        elif self.num_batches_tracked.item() == 0:
-            warnings.warn("Run at least one training batch before evaluation.", stacklevel=2)
-
-        median = self.running_median.to(dtype=work.dtype)
-
-        # Enforce |denominator| >= eps while preserving negative signs.
-        # An exactly zero median becomes +eps.
-        scale = torch.where(
-            median < 0,
-            median.clamp(max=-self.eps),
-            median.clamp(min=self.eps),
-        )
-
-        # (1, 1, C) broadcasts across samples and pixels.
-        return torch.asinh(work / scale.view(1, 1, -1)).to(dtype=x.dtype)
 
 class FeedForward(nn.Module):
     def __init__(
@@ -580,29 +491,6 @@ class ShiftedWindowTransformerRegressor(nn.Module):
 
 
 
-class InputBatchNorm(nn.Module):
-    def __init__(self, num_dimensions, num_channels):
-        super().__init__()
-
-        self.num_dimensions = num_dimensions
-        self.num_channels = num_channels
-
-        self.bn = nn.BatchNorm1d(num_dimensions * num_channels, track_running_stats=True)
-
-    def forward(self, x):
-        # x: (B, D, C)
-        original_shape = x.shape
-
-        # (B, D, C) -> (B, D*C)
-        x = x.reshape(x.shape[0], -1)
-
-        # Normalize each of the D*C features across the batch
-        x = self.bn(x)
-
-        # (B, D*C) -> (B, D, C)
-        x = x.reshape(original_shape)
-
-        return x
 
 def get_footprint_indices(indices, L, R):
     assert np.all(np.diff(indices) >= 0), "indices must be sorted"
@@ -654,6 +542,10 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
     ) -> None:
         super().__init__()
 
+        # 
+        # preliminaries
+        #
+
         self.batch_size = batch_size
         self.weighted_correlations = weighted_correlations
         self.embed_dim = int(embed_dim)
@@ -674,6 +566,10 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         self.complex_input = bool(torch.any(self.spins == 2))
         self.num_channel_pairs = self.num_channels * (self.num_channels + 1) // 2
 
+        # 
+        # correlator
+        #
+
         self.correlator = NestcorrFastFootprint(
             L=L,
             spins=self.spins,
@@ -692,21 +588,20 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
             persistent=False,
         )
 
+        #
         # trainable part
+        #
         
         seq = []
 
-        self.correlation_batch_norm = InputBatchNorm(self.num_corrs, self.num_channel_pairs)
-        seq.append(self.correlation_batch_norm)
-        
-        self.scaler = None
-        if scaler == "asinh":
-            self.scaler = RunningMedianAsinh(self.num_channel_pairs)
-            seq.append(self.scaler)
 
+        # scaler
+        self.scaler = RunningMedMadScaler(num_channels=self.num_channel_pairs, per_sample=True)
+
+        # flattener
         self.flattener = FlattenChannels()
-        seq.append(self.flattener)
 
+        # transformer
         self.transformer = ShiftedWindowTransformerRegressor(
             input_channels=1,
             embed_dim=self.embed_dim,
@@ -719,11 +614,16 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
             dropout=dropout,
             attention_dropout=attention_dropout,
         )
-        seq.append(self.transformer)
 
-        self.trainable_sequence = nn.Sequential(*seq)
+        # finalize trainable sequence
+        self.trainable_sequence = nn.Sequential(
+            self.scaler,
+            self.flattener,
+            self.transformer,
+        )
         self.trainable_input_shape = (self.batch_size, self.num_corrs, self.num_channel_pairs)
 
+        # report
         LOGGER.debug(f"created ShiftedWindowTransformerCorrNetwork with nside={self.nside} nside_down={self.nside_down} indices={len(self.indices)} num_channels={self.num_channels}")
         LOGGER.debug(f" -- input shape {self.trainable_input_shape}")
         LOGGER.debug(f" -- spins={self.spins}")

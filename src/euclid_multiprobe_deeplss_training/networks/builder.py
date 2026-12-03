@@ -7,7 +7,7 @@ LOGGER = get_logger(__file__)
 
     
 def build_encoder(encoder_name: str,
-                  num_channels: int,
+                  num_input_maps: int,
                   embed_dim: int,
                   nside: int,
                   nside_down: int,
@@ -38,14 +38,14 @@ def build_encoder(encoder_name: str,
             nside=nside,
             nside_down=nside_down,
             num_pixels=num_pixels,
-            in_channels=num_channels,
+            num_input_maps=num_input_maps,
             embed_dim=embed_dim,
             spins=physics_model.channel_spins,
             **constructor_args,
         )
 
         LOGGER.info(f"Built {TransformerClass.__name__} {encoder_name}")
-        LOGGER.info(f"  num_channels: {num_channels}, embed_dim: {embed_dim}")
+        LOGGER.info(f"  num_input_maps: {num_input_maps}, embed_dim: {embed_dim}")
         LOGGER.info(f"  encoder_args: {constructor_args}")
 
 
@@ -74,13 +74,13 @@ def build_encoder(encoder_name: str,
             nside=nside,
             nside_down=nside_down,
             num_pixels=num_pixels,
-            in_channels=num_channels,
+            num_input_maps=num_input_maps,
             embed_dim=embed_dim,
             **constructor_args,
         )
 
         LOGGER.info(f"Built {TransformerClass.__name__} {encoder_name}")
-        LOGGER.info(f"  num_channels: {num_channels}, embed_dim: {embed_dim}")
+        LOGGER.info(f"  num_input_maps: {num_input_maps}, embed_dim: {embed_dim}")
         LOGGER.info(f"  encoder_args: {constructor_args}")
 
 
@@ -96,7 +96,7 @@ def build_encoder(encoder_name: str,
             "n_side": nside,
             "indices": indices,
             "batch_size": batch_size,
-            "n_channels": num_channels,
+            "num_input_maps": num_input_maps,
             "embed_dim": embed_dim,
             "n_filters": 32,
             "downsampling_layers": 2,
@@ -114,7 +114,7 @@ def build_encoder(encoder_name: str,
         )
 
         LOGGER.info(f"Built ResnetDeepSphereRegressor {encoder_name}")
-        LOGGER.info(f"  num_channels: {num_channels}, embed_dim: {embed_dim}")
+        LOGGER.info(f"  num_input_maps: {num_input_maps}, embed_dim: {embed_dim}")
         LOGGER.info(f"  n_side: {nside}, n_side_down: {nside_down}, num_pixels: {num_pixels}")
         LOGGER.info(f"  encoder_args: {constructor_args}")
 
@@ -128,7 +128,7 @@ def build_encoder(encoder_name: str,
             "indices": indices,
             "nside": nside,
             "nside_down": nside_down,
-            "num_channels": num_channels,
+            "num_channels": num_input_maps,
             "spins": physics_model.channel_spins,
             "embed_dim": embed_dim,
             "device": device,

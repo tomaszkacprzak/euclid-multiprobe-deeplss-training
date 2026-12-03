@@ -1,4 +1,5 @@
 from .nested_transfomer import NestedHierarchicalLocalWindowTransformer
+from .common import RunningMedMadScaler
 import healpy as hp
 import numpy as np
 import torch
@@ -8,9 +9,18 @@ from euclid_multiprobe_deeplss_training.utils import logger
 LOGGER = logger.get_logger(__file__)
 
 
+class FlatToNested(nn.Module):
+    def __init__(self, nested_shape):
+        super().__init__()
+        self.nested_shape = nested_shape
+
+    def forward(self, x):
+        # dimensions: (batch_size, num_channels, num_top_level_tokens, *nested_shape)
+        return x.movedim(2, 1).contiguous().reshape(x.shape[0], *self.nested_shape)
+
 class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
 
-    def __init__(self, batch_size, spins, num_pixels, nside, nside_down, in_channels, **kwargs):
+    def __init__(self, batch_size, spins, num_pixels, nside, nside_down, num_input_maps, **kwargs):
 
         super().__init__()
 
@@ -21,8 +31,10 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
         self.nside = nside
         self.nside_down = nside_down
         self.num_pixels = num_pixels
-        self.in_channels = in_channels
-        self.scalar_channels = torch.sum(torch.where(spins==0, 1, spins))
+        self.num_input_maps = num_input_maps
+        self.num_scalar_maps = torch.sum(torch.where(spins==0, 1, spins))
+        self.num_complex_maps = torch.sum(torch.where(spins==2, 1, spins))
+        self.num_channels = self.num_scalar_maps + 2*self.num_complex_maps
         self.num_nested_levels =  hp.nside2order(nside) - hp.nside2order(nside_down)
        
         # get the number of top-level healpix pixels present in the map, at nside_down
@@ -32,14 +44,19 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
         
         # get the number of nested levels of each top-level pixel
         nested_shape = (4,) * self.num_nested_levels
-        self.nested_shape = (self.scalar_channels, num_top_level_tokens, *nested_shape)
+        self.nested_shape = (self.num_channels, num_top_level_tokens, *nested_shape)
 
-        self.transformer = NestedHierarchicalLocalWindowTransformer(num_nested_levels=self.num_nested_levels, in_channels=self.scalar_channels, **kwargs)
-
-        # super().__init__(num_nested_levels=self.num_nested_levels, in_channels=self.scalar_channels, **kwargs)
+        # nn modules
+        self.transformer = NestedHierarchicalLocalWindowTransformer(num_nested_levels=self.num_nested_levels, in_channels=self.num_channels, **kwargs)
+        self.scaler = RunningMedMadScaler(num_channels=self.num_channels)
+        self.nester = FlatToNested(nested_shape=self.nested_shape)
 
         self.embed_dim = self.transformer.embed_dim
-        self.trainable_sequence = self.transformer
+        self.trainable_sequence = nn.Sequential(
+            self.scaler,
+            self.nester,
+            self.transformer,
+        )
         self.trainable_input_shape = (self.batch_size, *self.nested_shape)
 
         LOGGER.debug(f"created HealpixNestedHierarchicalLocalWindowTransformer with nside={nside} nside_down={nside_down} num_pixels={num_pixels}")
@@ -49,13 +66,6 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
         LOGGER.debug(f" -- num_nested_levels={self.num_nested_levels}")
         LOGGER.debug(f" -- nested_shape={self.nested_shape}")
         
-
-    def batch_flat_to_nested(self, batch: torch.Tensor) -> torch.Tensor:
-        """Convert pipeline batch shaped ``(B, P, C)`` to nested transformer input."""
-
-        # dimensions: (batch_size, num_channels, num_top_level_tokens, *nested_shape)
-        return batch.movedim(2, 1).contiguous().reshape(batch.shape[0], *self.nested_shape)
-
     def forward(self, x, w=None):
         """Encode the unweighted maps; ``w`` is accepted for the shared interface."""
 
@@ -67,6 +77,7 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
                 x_stacked.append(x_i.imag)
             else: # stack scalar tensors
                 x_stacked.append(x_i)
+        # dimensions: (batch_size, num_pixels, num_channels)
         x_stacked = torch.stack(x_stacked, dim=-1)
 
-        return self.transformer(self.batch_flat_to_nested(x_stacked))
+        return self.trainable_sequence(x_stacked)

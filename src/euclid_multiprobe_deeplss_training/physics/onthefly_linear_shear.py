@@ -83,8 +83,8 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         self.shape_noise_std = shape_noise_std
         self.indices_pixels = indices_pixels
         self.pixel_area = hp.nside2pixarea(self.nside, degrees=True)
-        self.num_channels = 18
-        self.channel_spins = torch.from_numpy(np.array([2]*6 + [0]*12)).to(self.device)
+        self.num_maps = 18
+        self.maps_spins = torch.from_numpy(np.array([2]*6 + [0]*12)).to(self.device)
 
         # samples properties
         self.num_gal_wl = torch.from_numpy(np.array(self.conf["survey"]["WL"]["n_gal"])).to(self.device)
@@ -117,25 +117,25 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
             assert self.indices_pixels is not None, "indices_pixels must be provided for smoothing"
             self.set_large_scale_smoothing_scales()
 
-        LOGGER.info(f"created physics model Linear, num_channels={self.num_channels}, num_targets={self.num_targets}, apply_scalers={self.scalers}, shape_noise_std={self.shape_noise_std}")
-        LOGGER.debug(f"spins={self.channel_spins}")
+        LOGGER.info(f"created physics model Linear, num_maps={self.num_maps}, num_targets={self.num_targets}, apply_scalers={self.scalers}, shape_noise_std={self.shape_noise_std}")
+        LOGGER.debug(f"spins={self.maps_spins}")
 
 
     def set_small_scale_smoothing_scales(self):
 
-        self.small_scale_smoothers = nn.ModuleList([None] * self.num_channels)
+        self.small_scale_smoothers = nn.ModuleList([None] * self.num_maps)
 
-        def get_smoother(fwhm_mpc, z_med, channel_id):
+        def get_smoother(fwhm_mpc, z_med, map_id):
             
             sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
             smoother = load_smoother(cache_dir=self.smoothers_dir,
-                                     name=f"small_scale_smoother_channel{channel_id:02d}",
+                                     name=f"small_scale_smoother_map{map_id:02d}",
                                      nside=self.nside,
                                      pixel_ids=self.indices_pixels,
                                      sigma=np.radians(sigma_arcmin/60),
                                      device=self.device)
-            LOGGER.info(f"small scale smoother for lensing shear channel {j} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
-            LOGGER.info(f"smoother plan channel {channel_id}: \n" + smoother.plan.summary())
+            LOGGER.info(f"small scale smoother for lensing shear map {map_id} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
+            LOGGER.info(f"smoother plan map {map_id}: \n" + smoother.plan.summary())
 
             return smoother
 
@@ -164,7 +164,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def set_large_scale_smoothing_scales(self):
 
-        self.large_scale_smoothers = [None] * self.num_channels
+        self.large_scale_smoothers = [None] * self.num_maps
 
         sigma_deg = self.large_scale_selection/2.355
         weighted_smoothing = load_smoother(cache_dir=self.smoothers_dir,
@@ -175,16 +175,16 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
                                           device=self.device)
         
         LOGGER.info("smoother plan large scales: \n" + weighted_smoothing.plan.summary())
-        # same smoother for all channels
-        for j in range(self.num_channels): 
+        # same smoother for all maps
+        for j in range(self.num_maps): 
             self.large_scale_smoothers[j] = weighted_smoothing
 
 
     def set_scalers(self):
 
-        shift_channels = 0.
+        shift_maps = 0.
         # scale shear up by 100x, and clustering down by 100x
-        scale_channels = torch.tensor([100.]*6 + [1./100.]*6 + [1./100.]*6, device=self.device)
+        scale_maps = torch.tensor([100.]*6 + [1./100.]*6 + [1./100.]*6, device=self.device)
 
         list_min = torch.tensor([self.priors[p][0] for p in self.params], device=self.device, dtype=torch.float32)
         list_max = torch.tensor([self.priors[p][1] for p in self.params], device=self.device, dtype=torch.float32)
@@ -193,8 +193,8 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         self.targets_shift = shift_targets.reshape(1, -1).to(self.device)
         self.targets_scale = scale_targets.reshape(1, -1).to(self.device)
-        self.channel_shift = shift_channels #.reshape(1, 1, -1).to(self.device)
-        self.channel_scale = scale_channels.to(self.device)
+        self.maps_shift = shift_maps #.reshape(1, 1, -1).to(self.device)
+        self.maps_scale = scale_maps.to(self.device)
 
     def set_params(self):
 
@@ -357,7 +357,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         LOGGER.debug(f'ns.shape={ns.shape}, ns.dtype={ns.dtype}')
         LOGGER.debug(f'ng.shape={ng.shape}, ng.dtype={ng.dtype}')
 
-        # Stack probes as channels
+        # Stack probes as maps
         # inputs = torch.cat([kg_tot, ns, ng], dim=-1)
         gg = torch.complex(gg1, gg2)
         inputs = list(gg.unbind(dim=-1) + ns.unbind(dim=-1) + ng.unbind(dim=-1))
@@ -375,7 +375,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         # set lensing weights to source clustering pixel count
         for j in range(6):
             weights[j] = inputs[j+6]
-        for j in range(6, self.num_channels):
+        for j in range(6, self.num_maps):
             # dims = [1] * len(inputs[j].shape)
             # weights[j] = np.ones(dims, dtype=np.float32) # only rank, will broadcast
             weights[j] = torch.where(inputs[j] != 0, 1, 0)
@@ -385,10 +385,10 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def apply_scalers(self, inputs, targets):
 
-        # per channel scaler
+        # per map scaler
         for i, inp in enumerate(inputs):
-            # print(f'inputs[{i}].shape={inputs[i].shape} dtype={inputs[i].dtype} self.channel_scale.shape={self.channel_scale.shape}', f'self.channel_shift={self.channel_shift}')
-            inputs[i] = (inputs[i] + self.channel_shift) * self.channel_scale[i]
+            # print(f'inputs[{i}].shape={inputs[i].shape} dtype={inputs[i].dtype} self.maps_scale.shape={self.maps_scale.shape}', f'self.maps_shift={self.maps_shift}')
+            inputs[i] = (inputs[i] + self.maps_shift) * self.maps_scale[i]
 
         # vectorized targets scaler
         targets = (targets + self.targets_shift) * self.targets_scale
@@ -398,19 +398,19 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def apply_smoothing(self, inputs, weights):
 
-        inputs_smoothed = [None] * self.num_channels
+        inputs_smoothed = [None] * self.num_maps
 
         # difference of Gaussians - like bandpass
         # weights are used just for smoothing, not for the final output
 
         if self.small_scale_selection is not None:
-            for j in range(self.num_channels):
+            for j in range(self.num_maps):
                 # print(f'{j} inputs shape={inputs[j].shape} dtype={inputs[j].dtype} weights shape={weights[j].shape} dtype={weights[j].dtype}')
                 m_small, w_small = self.small_scale_smoothers[j](inputs[j], weights[j])
                 inputs_smoothed[j] = m_small
 
         if self.large_scale_selection is not None:
-            for j in range(self.num_channels):
+            for j in range(self.num_maps):
                 m_large, w_large = self.large_scale_smoothers[j](inputs[j], weights[j])
                 inputs_smoothed[j] = inputs_smoothed[j] - m_large
                 # inputs_smoothed[j] = m_large
@@ -423,7 +423,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def apply_normalizations(self, inputs, weights):
        
-        # next 12 channels are clustering maps, convert to overdensity rho (not density contrast)
+        # next 12 maps are clustering maps, convert to overdensity rho (not density contrast)
         for i in range(6, 18):
             
             weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True) 
@@ -457,7 +457,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
     #     """
     #     Unstack the channels of the input tensor into a list of maps.
     #     Inputs: 
-    #         inputs: tensor of shape (batch_size, num_pixels, num_channels)
+    #         inputs: tensor of shape (batch_size, num_pixels, num_maps)
     #     Outputs:
     #         maps: list of tensors, each tensor is of shape (batch_size, num_pixels).
     #     """
