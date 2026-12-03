@@ -620,7 +620,7 @@ def train(
     #
 
     encoder = build_encoder(config.training['encoder_name'],
-                            num_channels=physics_model.num_channels,
+                            num_input_maps=physics_model.num_maps,
                             embed_dim=config.training['embed_dim'],
                             num_pixels=loader_training.num_pixels,
                             nside=nside_training,

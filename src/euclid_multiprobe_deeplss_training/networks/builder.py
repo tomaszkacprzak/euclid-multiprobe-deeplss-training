@@ -7,7 +7,7 @@ LOGGER = get_logger(__file__)
 
     
 def build_encoder(encoder_name: str,
-                  num_channels: int,
+                  num_input_maps: int,
                   embed_dim: int,
                   nside: int,
                   nside_down: int,
@@ -38,97 +38,27 @@ def build_encoder(encoder_name: str,
             nside=nside,
             nside_down=nside_down,
             num_pixels=num_pixels,
-            in_channels=num_channels,
+            num_input_maps=num_input_maps,
             embed_dim=embed_dim,
             spins=physics_model.channel_spins,
             **constructor_args,
         )
 
         LOGGER.info(f"Built {TransformerClass.__name__} {encoder_name}")
-        LOGGER.info(f"  num_channels: {num_channels}, embed_dim: {embed_dim}")
-        LOGGER.info(f"  encoder_args: {constructor_args}")
-
-
-
-
-    elif encoder_name == "deep_nested_transformer":
-            
-        from .healpix_deep_transformer import HealpixDeepNestedHierarchicalLocalWindowTransformer as TransformerClass
-
-        constructor_args = {
-            "base_embed_dim": 256,
-            "growth": "128",
-            "num_heads": 4,
-            "window_levels": 3,
-            "local_blocks_per_level": 2,
-            "global_blocks": 2,
-            "mlp_ratio": 4,
-            "drop_path_rate": 0.1,
-            "drop_path_schedule": "linear",
-            "pre_norm": True,
-            "residual_dropout": 0.0,
-        }
-
-        constructor_args.update(encoder_args or {})
-        model = TransformerClass(
-            nside=nside,
-            nside_down=nside_down,
-            num_pixels=num_pixels,
-            in_channels=num_channels,
-            embed_dim=embed_dim,
-            **constructor_args,
-        )
-
-        LOGGER.info(f"Built {TransformerClass.__name__} {encoder_name}")
-        LOGGER.info(f"  num_channels: {num_channels}, embed_dim: {embed_dim}")
-        LOGGER.info(f"  encoder_args: {constructor_args}")
-
-
-    elif encoder_name == "deepsphere_resnet":
-
-        assert batch_size is not None, "batch_size is required for deepsphere_resnet"
-        assert indices is not None, "indices are required for deepsphere_resnet"
-
-        from .deepsphere_resnet import ResnetDeepSphereRegressor
-        
-        # Defaults
-        constructor_args = {
-            "n_side": nside,
-            "indices": indices,
-            "batch_size": batch_size,
-            "n_channels": num_channels,
-            "embed_dim": embed_dim,
-            "n_filters": 32,
-            "downsampling_layers": 2,
-            "cheby_layers": 2,
-            "residual_layers": 6,
-            "poly_degree": 5,
-            "n_neighbors": 20,
-        }
-        # Update with encoder_args
-        constructor_args.update(encoder_args or {})
-
-        # Build model
-        model = ResnetDeepSphereRegressor(
-            **constructor_args,
-        )
-
-        LOGGER.info(f"Built ResnetDeepSphereRegressor {encoder_name}")
-        LOGGER.info(f"  num_channels: {num_channels}, embed_dim: {embed_dim}")
-        LOGGER.info(f"  n_side: {nside}, n_side_down: {nside_down}, num_pixels: {num_pixels}")
+        LOGGER.info(f"  num_input_maps: {num_input_maps}, embed_dim: {embed_dim}")
         LOGGER.info(f"  encoder_args: {constructor_args}")
 
 
 
     elif encoder_name == "corrs_transformer":
 
-        from .transformer_corrs import ShiftedWindowTransformerCorrNetwork
+        from .corrs_transformer import ShiftedWindowTransformerCorrNetwork
         constructor_args = {
             "batch_size": batch_size,
             "indices": indices,
             "nside": nside,
             "nside_down": nside_down,
-            "num_channels": num_channels,
+            "num_channels": num_input_maps,
             "spins": physics_model.channel_spins,
             "embed_dim": embed_dim,
             "device": device,
