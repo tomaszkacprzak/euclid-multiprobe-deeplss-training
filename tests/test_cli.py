@@ -319,7 +319,7 @@ def test_modelprofile_command_passes_config(monkeypatch) -> None:
 
     def fake_modelprofile_from_config(config_path, **kwargs):
         calls.append((config_path, kwargs))
-        return []
+        return None
 
     fake_modelprofile.modelprofile_from_config = fake_modelprofile_from_config
     monkeypatch.setitem(sys.modules, "euclid_multiprobe_deeplss_training.modelprofile", fake_modelprofile)
@@ -327,32 +327,7 @@ def test_modelprofile_command_passes_config(monkeypatch) -> None:
     exit_code = main(["--config", "configs/example.yaml", "modelprofile"])
 
     assert exit_code == 0
-    assert calls == [("configs/example.yaml", {"stage": "all"})]
-
-
-def test_modelprofile_command_passes_stage(monkeypatch) -> None:
-    calls = []
-    fake_modelprofile = types.ModuleType("euclid_multiprobe_deeplss_training.modelprofile")
-
-    def fake_modelprofile_from_config(config_path, **kwargs):
-        calls.append((config_path, kwargs))
-        return []
-
-    fake_modelprofile.modelprofile_from_config = fake_modelprofile_from_config
-    monkeypatch.setitem(sys.modules, "euclid_multiprobe_deeplss_training.modelprofile", fake_modelprofile)
-
-    exit_code = main(["--config", "configs/example.yaml", "modelprofile", "--stage", "backward"])
-
-    assert exit_code == 0
-    assert calls == [("configs/example.yaml", {"stage": "backward"})]
-
-
-def test_modelprofile_command_rejects_unknown_stage(capsys) -> None:
-    with pytest.raises(SystemExit) as exc:
-        main(["--config", "configs/example.yaml", "modelprofile", "--stage", "nonsense"])
-
-    assert exc.value.code == 2
-    assert "--stage" in capsys.readouterr().err
+    assert calls == [("configs/example.yaml", {})]
 
 
 def test_calccls_command_requires_config() -> None:

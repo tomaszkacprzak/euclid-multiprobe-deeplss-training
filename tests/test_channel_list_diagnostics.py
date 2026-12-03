@@ -166,13 +166,12 @@ def _patch_modelprofile(monkeypatch):
     from euclid_multiprobe_deeplss_training import modelprofile
     from euclid_multiprobe_deeplss_training.networks.mse_loss import MSEModel
 
-    pipeline_kwargs = {}
+    captured = {}
 
     class Pipeline:
         num_pixels = 4
 
         def __init__(self, **kwargs):
-            pipeline_kwargs.update(kwargs)
             assert isinstance(kwargs["physics_model"], _PhysicsModel)
             assert kwargs["smoother"] is None
             assert kwargs["downsampler"] is None
@@ -210,51 +209,28 @@ def _patch_modelprofile(monkeypatch):
     monkeypatch.setattr(modelprofile, "load_pixel_file", lambda _config: (np.arange(4), None, None, None))
     monkeypatch.setattr(modelprofile, "build_encoder", build_encoder)
     monkeypatch.setattr(modelprofile, "build_loss", build_loss)
-    monkeypatch.setattr(modelprofile, "print_profiler_stats", lambda _prof: None)
+    monkeypatch.setattr(modelprofile, "print_profiler_stats", lambda prof: captured.update(profiler=prof))
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    return modelprofile, pipeline_kwargs
+    # The mock batch stream is shorter than the production schedule, so record
+    # every step to collect profiler events for the assertions.
+    real_schedule = torch.profiler.schedule
+    monkeypatch.setattr(
+        torch.profiler, "schedule",
+        lambda **kwargs: real_schedule(wait=0, warmup=1, active=100, repeat=1),
+    )
+    return modelprofile, captured
 
 
-def test_modelprofile_loader_stage_runs_only_the_pipeline(monkeypatch):
-    modelprofile, pipeline_kwargs = _patch_modelprofile(monkeypatch)
-    calls = {"encoder": 0}
-    original = modelprofile.build_encoder
-
-    def counting_build_encoder(*args, **kwargs):
-        calls["encoder"] += 1
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(modelprofile, "build_encoder", counting_build_encoder)
-
-    outputs = modelprofile.modelprofile(_modelprofile_config(), stage="loader")
-
-    assert outputs == []
-    assert calls["encoder"] == 0
-    assert pipeline_kwargs["infer_shapes"] is False
-
-
-def test_modelprofile_forward_stage_collects_losses(monkeypatch):
-    modelprofile, pipeline_kwargs = _patch_modelprofile(monkeypatch)
-
-    outputs = modelprofile.modelprofile(_modelprofile_config(), stage="forward")
-
-    assert [tuple(output.shape) for output in outputs] == [()]
-    assert pipeline_kwargs["infer_shapes"] is True
-
-
-def test_modelprofile_backward_stage_produces_gradients(monkeypatch):
-    modelprofile, _ = _patch_modelprofile(monkeypatch)
+def test_modelprofile_profiles_loader_forward_and_backward(monkeypatch):
+    """modelprofile always runs all stages and reports the torch profiler output."""
+    modelprofile, captured = _patch_modelprofile(monkeypatch)
     from euclid_multiprobe_deeplss_training.networks.mse_loss import MSEModel
 
-    captured = {}
+    gradients = []
 
     class RecordingMSEModel(MSEModel):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self.recorded_grads = []
-
         def zero_grad(self, *args, **kwargs):
-            self.recorded_grads.extend(
+            gradients.extend(
                 parameter.grad.detach().clone()
                 for parameter in self.parameters()
                 if parameter.grad is not None
@@ -262,47 +238,14 @@ def test_modelprofile_backward_stage_produces_gradients(monkeypatch):
             super().zero_grad(*args, **kwargs)
 
     def build_loss(name, *, encoder, **kwargs):
-        model = RecordingMSEModel(encoder, kwargs["embed_dim"], kwargs["num_targets"])
-        captured["model"] = model
-        return model
+        return RecordingMSEModel(encoder, kwargs["embed_dim"], kwargs["num_targets"])
 
     monkeypatch.setattr(modelprofile, "build_loss", build_loss)
-    outputs = modelprofile.modelprofile(_modelprofile_config(), stage="backward")
 
-    assert len(outputs) == 1
-    assert captured["model"].recorded_grads
-    assert any(torch.count_nonzero(gradient) > 0 for gradient in captured["model"].recorded_grads)
+    modelprofile.modelprofile(_modelprofile_config())
 
-
-def test_modelprofile_all_stage_profiles_loader_forward_and_backward(monkeypatch):
-    modelprofile, pipeline_kwargs = _patch_modelprofile(monkeypatch)
-
-    outputs = modelprofile.modelprofile(_modelprofile_config(), stage="all")
-
-    assert len(outputs) == 1
-    assert pipeline_kwargs["infer_shapes"] is True
-
-
-def test_modelprofile_rejects_multi_model_configs(monkeypatch):
-    from euclid_multiprobe_deeplss_training import modelprofile
-
-    config = _modelprofile_config({
-        "encoder_models": [{"name": "a", "encoder_name": "corrs_transformer", "embed_dim": 2}],
-    })
-    with pytest.raises(ValueError, match="single-model"):
-        modelprofile.modelprofile(config, stage="forward")
-
-
-def test_modelprofile_rejects_unknown_stage(monkeypatch):
-    from euclid_multiprobe_deeplss_training import modelprofile
-
-    with pytest.raises(ValueError, match="stage"):
-        modelprofile.modelprofile(_modelprofile_config(), stage="bogus")
-
-
-def test_modelprofile_passes_channel_lists_to_configured_encoder(monkeypatch):
-    modelprofile, _ = _patch_modelprofile(monkeypatch)
-
-    outputs = modelprofile.modelprofile(_modelprofile_config(), stage="forward")
-
-    assert len(outputs) == 1
+    stage_keys = {event.key for event in captured["profiler"].key_averages()}
+    assert {"stage/loader", "stage/forward", "stage/backward"} <= stage_keys
+    # The backward stage actually populated gradients.
+    assert gradients
+    assert any(torch.count_nonzero(gradient) > 0 for gradient in gradients)

@@ -253,16 +253,6 @@ def build_parser() -> argparse.ArgumentParser:
         "modelprofile",
         help="Profile dataloader, forward and backward stages on input dataset batches.",
     )
-    modelprofile_parser.add_argument(
-        "--stage",
-        type=str,
-        default="all",
-        choices=["loader", "forward", "backward", "all"],
-        help=(
-            "Which stage to profile: 'loader' (dataloader, batch prep and physics "
-            "transforms), 'forward' (encoder and loss), 'backward', or 'all'."
-        ),
-    )
     modelprofile_parser.set_defaults(func=_run_modelprofile)
 
     #####################################################################################
@@ -462,13 +452,13 @@ def _run_likelihood(args: argparse.Namespace) -> int:
 
 
 def _run_modelprofile(args: argparse.Namespace) -> int:
-    """Profile transformer stages from the parsed command line arguments."""
+    """Profile the loader, forward and backward stages from the command line."""
     if args.config is None:
         raise ValueError("The modelprofile command requires --config.")
 
     from euclid_multiprobe_deeplss_training.modelprofile import modelprofile_from_config
 
-    modelprofile_from_config(_config_argument(args), stage=args.stage)
+    modelprofile_from_config(_config_argument(args))
     return 0
 
 
