@@ -74,7 +74,9 @@ def modelprofile(
     if needs_model:
         model = _build_model(config, physics_model, indices, loader, device)
 
-    return _profile_stages(loader, model, stage=stage)
+    return _profile_stages(
+        loader, model, stage=stage, batch_size=config.training['batch_size']
+    )
 
 
 def _resolve_device(device: torch.device | str | None) -> torch.device:
@@ -292,9 +294,14 @@ def _profile_stages(
     model: torch.nn.Module | None,
     *,
     stage: str,
+    batch_size: int,
     max_batches: int = _MAX_PROFILED_BATCHES,
 ) -> list[torch.Tensor]:
-    """Profile the requested pipeline stages for a bounded number of batches."""
+    """Profile the requested pipeline stages for a bounded number of batches.
+
+    Besides the per-stage profiler report, this measures the wall-clock time of
+    the whole batch loop and reports the time per processed example.
+    """
     from torch.profiler import ProfilerActivity, profile, schedule, tensorboard_trace_handler
 
     run_forward = stage in ("forward", "backward", "all")
@@ -316,6 +323,8 @@ def _profile_stages(
     should_print_specification = model is not None
 
     iterator = iter(dataloader)
+    num_batches = 0
+    start_time = time.perf_counter()
     with profile(
         activities=profiler_activities,
         schedule=prof_schedule,
@@ -355,11 +364,27 @@ def _profile_stages(
                 _print_model_specification_table(model, specification_rows)
                 should_print_specification = False
 
-            if any(m.is_cuda for m in iter_tensors(maps)):
-                torch.cuda.synchronize()
+            num_batches += 1
             prof.step()
 
+        # No per-batch synchronisation: measure the total wall-clock time of the
+        # whole loop. A single final synchronisation flushes any queued device
+        # work so the measured total includes it.
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+    total_time = time.perf_counter() - start_time
+
     print_profiler_stats(prof)
+
+    num_examples = batch_size * num_batches
+    if num_examples > 0:
+        print(
+            f"Total time: {total_time:.3f} s for {num_examples} examples "
+            f"({total_time / num_examples * 1000:.3f} ms/example)"
+        )
+    else:
+        print("Total time: no batches were processed.")
+
     return outputs
 
 
