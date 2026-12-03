@@ -157,6 +157,14 @@ def build_parser() -> argparse.ArgumentParser:
             default='test-run',
             help="Tag for this training run.",
         )
+        train_parser.add_argument(
+            "--testmode",
+            action="store_true",
+            help=(
+                "Run a quick smoke test: override the validation, checkpoint and "
+                "logging schedules with fast intervals and a small validation set."
+            ),
+        )
         train_parser.set_defaults(func=handler)
 
     #####################################################################################
@@ -375,6 +383,7 @@ def _run_train(args: argparse.Namespace) -> int:
         device=args.device,
         wandb_mode=args.wandb_mode,
         tag=args.tag,
+        testmode=args.testmode,
     )
     return 0
 
@@ -394,6 +403,7 @@ def _run_train_multi(args: argparse.Namespace) -> int:
         device=args.device,
         wandb_mode=args.wandb_mode,
         tag=args.tag,
+        testmode=args.testmode,
     )
     return 0
 

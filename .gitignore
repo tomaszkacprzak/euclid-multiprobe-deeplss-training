@@ -206,6 +206,9 @@ tempCodeRunnerFile.py
 # Ruff stuff:
 .ruff_cache/
 
+# Torch profiler trace output from the modelprofile command
+torch_profiler_logs/
+
 # PyPI configuration file
 .pypirc
 

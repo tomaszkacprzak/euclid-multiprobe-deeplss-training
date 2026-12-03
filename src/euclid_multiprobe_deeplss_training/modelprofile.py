@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import types
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -166,13 +167,45 @@ def modelprofile_from_config(config_path: ConfigPaths) -> None:
     return modelprofile(raw_config)
 
 
+def _merge_stage_events(events: Sequence[Any]) -> Any:
+    """Combine the profiler rows that ``key_averages`` produced for one stage.
+
+    ``EventList.key_averages`` groups events by ``(key, node_id, device_type,
+    is_legacy, is_user_annotation)``. A ``record_function`` range that wraps
+    CUDA work therefore yields two rows with the same name: a CPU-side
+    ``user_annotation`` carrying the CPU time and memory, and a GPU-side
+    ``gpu_user_annotation`` carrying the device time. The two rows populate
+    disjoint fields, so taking the per-field maximum yields the complete stage
+    entry without double counting the device time.
+    """
+
+    def event_attr(evt: Any, name: str, default: Any = 0) -> Any:
+        return getattr(evt, name, default)
+
+    def max_attr(name: str) -> Any:
+        return max(event_attr(evt, name, 0) for evt in events)
+
+    return types.SimpleNamespace(
+        key=event_attr(events[0], "key", "<unknown>"),
+        self_device_time_total=max_attr("self_device_time_total"),
+        device_time_total=max_attr("device_time_total"),
+        cpu_time_total=max_attr("cpu_time_total"),
+        self_cpu_time_total=max_attr("self_cpu_time_total"),
+        count=max_attr("count"),
+        cpu_memory_usage=max_attr("cpu_memory_usage"),
+        self_cpu_memory_usage=max_attr("self_cpu_memory_usage"),
+        device_memory_usage=max_attr("device_memory_usage"),
+        self_device_memory_usage=max_attr("self_device_memory_usage"),
+    )
+
+
 def print_profiler_stats(prof: Any, num_rows: int = 20) -> None:
     """Print per-event profiler statistics.
 
     Every ``stage/`` entry is always printed, independently of its execution
     time, so the custom stage ranges are never hidden by the top-``num_rows``
-    cutoff. Afterwards the heaviest remaining events by self device time are
-    printed.
+    cutoff. The CPU and device rows of each stage are merged into one entry.
+    Afterwards the heaviest remaining events by self device time are printed.
     """
 
     def ms(us: float) -> float:
@@ -189,8 +222,13 @@ def print_profiler_stats(prof: Any, num_rows: int = 20) -> None:
     def is_stage(evt: Any) -> bool:
         return str(event_attr(evt, "key", "")).startswith(_STAGE_PREFIX)
 
+    stage_groups: dict[str, list[Any]] = {}
+    for evt in events:
+        if is_stage(evt):
+            stage_groups.setdefault(str(event_attr(evt, "key", "")), []).append(evt)
+
     stage_events = sorted(
-        (e for e in events if is_stage(e)),
+        (_merge_stage_events(group) for group in stage_groups.values()),
         key=lambda e: event_attr(e, "self_device_time_total", 0),
         reverse=True,
     )

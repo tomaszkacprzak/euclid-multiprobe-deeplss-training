@@ -249,3 +249,54 @@ def test_modelprofile_profiles_loader_forward_and_backward(monkeypatch):
     # The backward stage actually populated gradients.
     assert gradients
     assert any(torch.count_nonzero(gradient) > 0 for gradient in gradients)
+
+
+def _profiler_event(key, **fields):
+    attributes = {
+        "key": key,
+        "self_device_time_total": 0,
+        "device_time_total": 0,
+        "cpu_time_total": 0,
+        "self_cpu_time_total": 0,
+        "count": 1,
+        "cpu_memory_usage": 0,
+        "self_cpu_memory_usage": 0,
+        "device_memory_usage": 0,
+        "self_device_memory_usage": 0,
+    }
+    attributes.update(fields)
+    return types.SimpleNamespace(**attributes)
+
+
+def test_print_profiler_stats_merges_stage_rows(capsys):
+    """Each stage is printed once, combining its CPU and device rows."""
+    from euclid_multiprobe_deeplss_training import modelprofile
+
+    class FakeProfiler:
+        def key_averages(self):
+            return [
+                _profiler_event(
+                    "stage/forward",
+                    self_device_time_total=700_000,
+                    device_time_total=700_000,
+                    count=5,
+                ),
+                _profiler_event(
+                    "stage/forward",
+                    device_time_total=650_000,
+                    cpu_time_total=300_000,
+                    self_cpu_time_total=1_000,
+                    count=5,
+                ),
+                _profiler_event("aten::mm", self_device_time_total=250_000, count=345),
+            ]
+
+    modelprofile.print_profiler_stats(FakeProfiler(), num_rows=1)
+    out = capsys.readouterr().out
+
+    # key_averages splits the stage into a device row and a CPU row; our printer
+    # merges them so the stage appears exactly once, with both times.
+    assert out.count("Name: stage/forward") == 1
+    assert "Self device: 700.000 ms" in out
+    assert "CPU total: 300.000 ms" in out
+    assert "Calls: 5" in out

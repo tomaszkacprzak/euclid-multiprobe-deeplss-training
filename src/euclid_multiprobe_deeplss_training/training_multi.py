@@ -672,6 +672,7 @@ def train(
 def train_from_config(
     config_path: ConfigPaths,
     *,
+    testmode: bool = False,
     resume_from_checkpoint: str | Path | Mapping[str, str | Path] | None = None,
     checkpoint_dir: str | None = None,
     max_steps: int | None = None,
@@ -679,11 +680,17 @@ def train_from_config(
     wandb_mode: str | None = None,
     tag: str | None = None,
 ) -> dict[str, Any]:
-    """Train from merged YAML files with the single-model trainer's overrides."""
+    """Train from merged YAML files with the single-model trainer's overrides.
+
+    ``testmode`` shrinks the validation, checkpoint and logging schedules and
+    the validation set so the pipeline can be smoke-tested quickly.
+    """
     raw_config = load_config(config_paths(config_path))
     settings = raw_config.setdefault("training", {})
     if not isinstance(settings, dict):
         raise TypeError("The 'training' configuration section must be a mapping.")
+    if testmode:
+        single._apply_testmode(settings, globals(), LOGGER)
     overrides = {
         "resume_from_checkpoint": resume_from_checkpoint,
         "checkpoint_dir": checkpoint_dir,

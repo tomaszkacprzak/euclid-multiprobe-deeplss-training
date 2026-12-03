@@ -31,6 +31,52 @@ LOGGER = get_logger(__file__)
 # Backwards-compatible import for users of the former public name.
 TrainingConfig = Config
 
+# Reporting cadences shared with ``training_multi``. ``testmode`` overrides them.
+_LOSS_LOG_EVERY_STEPS = 20
+_IO_STATS_EVERY_STEPS = 1000
+_GRADIENT_STATS_EVERY_STEPS = 1000
+
+
+def _apply_testmode(
+    training_config: dict[str, Any],
+    constants: dict[str, Any],
+    logger: Any = LOGGER,
+) -> None:
+    """Switch to the fast smoke-test schedule and log exactly what changed.
+
+    ``constants`` is the namespace (``globals()``) that owns
+    ``_LOSS_LOG_EVERY_STEPS`` and its siblings, so the single- and multi-model
+    trainers can share this helper while overriding their own module constants.
+    """
+    config_overrides = {
+        "validation_every_steps": 10,
+        "checkpoint_every_steps": 20,
+        "num_validation_examples": 10,
+    }
+    constant_overrides = {
+        "_LOSS_LOG_EVERY_STEPS": 10,
+        "_IO_STATS_EVERY_STEPS": 20,
+        "_GRADIENT_STATS_EVERY_STEPS": 20,
+    }
+
+    changes = [
+        f"training.{key}: {training_config.get(key)!r} -> {value!r}"
+        for key, value in config_overrides.items()
+    ]
+    changes += [
+        f"{key}: {constants.get(key)!r} -> {value!r}"
+        for key, value in constant_overrides.items()
+    ]
+
+    training_config.update(config_overrides)
+    constants.update(constant_overrides)
+
+    logger.warning("TESTMODE enabled: running a quick smoke test of the training pipeline.")
+    logger.warning("TESTMODE changed the following config values and constants:")
+    for change in changes:
+        logger.warning(f"  {change}")
+
+
 def _ddp_env_world_size() -> int:
     """Return torchrun world size from the environment, defaulting to one process."""
     import os
@@ -716,6 +762,11 @@ def train(
     active_wandb_info = _wandb_info_from_run(run) or checkpoint_wandb_info
     train_examples_seen = 0
     train_timer = Timer()
+    loss_sums: torch.Tensor | None = None
+    loss_window_steps = 0
+    if run is not None:
+        previous_read, previous_write = tree_io_counters()
+        previous_io_time = time.perf_counter()
 
     # Training loop.
     LOGGER.info(
@@ -735,9 +786,6 @@ def train(
                 step += 1
                 session_step += 1
                 LOGGER.debug(f"====================================== step {step}")
-
-                prev_t = time.perf_counter()
-                prev_read, prev_write = tree_io_counters()
 
                 #
                 # Forward pass
@@ -780,58 +828,72 @@ def train(
 
                 # every step housekeeping
                 LOGGER.debug('Running housekeeping')
-                train_losses.append(train_loss.detach().cpu())
+                batch_loss = train_loss.detach()
+                if loss_sums is None:
+                    loss_sums = batch_loss
+                else:
+                    loss_sums.add_(batch_loss)
+                loss_window_steps += 1
                 train_examples_seen += labels.shape[0]
                 train_timer.stop()
-
-                current_learning_rate = optimizer.param_groups[0]["lr"]
-                global_train_loss = reduce_mean(train_loss)
-                if run is not None:
-
-                    # IO statistics
-                    # This should be at the end of the step to not dilute the timing/rates, but the difference should be negligible.
-                    now_t = time.perf_counter()
-                    now_read, now_write = tree_io_counters()
-                    dt = now_t - prev_t
-                    d_read = now_read - prev_read
-                    d_write = now_write - prev_write
-
-                    # adjust for DDP
-
-                    wandb.log(
-                        {
-                            "Train/loss": global_train_loss.item(),
-                            "step": step,
-                            "learning_rate": current_learning_rate,
-                            **get_examples_stats(train_examples_seen, train_timer.elapsed()),
-                            **get_io_stats(d_read, d_write, dt),
-                            **get_tensor_stats(maps, "maps"),
-                            **get_tensor_stats(labels, "labels"),
-                        },
-                        step=step,
-                    )
 
                 # warm-up checks
                 if step < 10:
 
                     _validate_gradient_flow(encoder)
 
-                # frequent metrics
-                if step % 10 == 0:
+                # frequent metrics: report the mean loss over the window of
+                # steps since the last report, mirroring training_multi.py.
+                if step % _LOSS_LOG_EVERY_STEPS == 0:
+
+                    mean_loss = reduce_mean(loss_sums / loss_window_steps).item()
+                    loss_sums.zero_()
+                    loss_window_steps = 0
+                    train_losses.append(mean_loss)
+
+                    shared_logs: dict[str, Any] = {}
+                    if run is not None:
+
+                        # IO statistics are sampled at a coarser cadence than the
+                        # loss reports so per-report logging stays cheap.
+                        current_learning_rate = optimizer.param_groups[0]["lr"]
+                        shared_logs.update(get_examples_stats(train_examples_seen, train_timer.elapsed()))
+                        if step % _IO_STATS_EVERY_STEPS == 0:
+                            now_time = time.perf_counter()
+                            now_read, now_write = tree_io_counters()
+                            shared_logs.update(get_io_stats(
+                                now_read - previous_read,
+                                now_write - previous_write,
+                                now_time - previous_io_time,
+                            ))
+                            previous_read, previous_write = now_read, now_write
+                            previous_io_time = now_time
+                        if step <= 100:
+                            shared_logs.update(get_tensor_stats(maps, "maps"))
+                            shared_logs.update(get_tensor_stats(labels, "labels"))
+
+                        wandb.log(
+                            {
+                                "Train/loss": mean_loss,
+                                "step": step,
+                                "learning_rate": current_learning_rate,
+                                **shared_logs,
+                            },
+                            step=step,
+                        )
 
                     LOGGER.info(
                         f'Train loss epoch={_epoch:>3d} step={step:>5d} '
-                        f'loss={train_loss: .8e} time_elapsed={LOGGER.timer.elapsed("10steps")}')
+                        f'loss={mean_loss: .8e} time_elapsed={LOGGER.timer.elapsed("10steps")}')
                     LOGGER.timer.reset("10steps")
 
                 # infrequent metrics
-                if step % 100 == 0:
+                if run is not None and step % _GRADIENT_STATS_EVERY_STEPS == 0:
 
-                    if run is not None:
-                        LOGGER.debug('Running gradient logging')
-                        grad_logs = get_gradient_stats(encoder, log_per_parameter=False)
-                        grad_hist = log_selected_gradient_histograms(encoder)
-                        wandb.log({**grad_logs, **grad_hist}, step=step)
+                    LOGGER.debug('Running gradient logging')
+                    grad_logs = get_gradient_stats(encoder, log_per_parameter=False)
+                    grad_hist = log_selected_gradient_histograms(encoder)
+                    wandb.log({**grad_logs, **grad_hist}, step=step)
 
                 #
                 # Checkpoint management
@@ -974,6 +1036,7 @@ def train(
 def train_from_config(
     config_path: ConfigPaths,
     *,
+    testmode: bool = False,
     resume_from_checkpoint: str | None = None,
     checkpoint_dir: str | None = None,
     max_steps: int | None = None,
@@ -986,6 +1049,9 @@ def train_from_config(
     In addition to a sequence of paths, accept the comma-separated value used
     by pipeline command files (``--config=base.yaml,override.yaml``).  Configs
     are merged from left to right, so the last file has precedence.
+
+    ``testmode`` shrinks the validation, checkpoint and logging schedules and
+    the validation set so the pipeline can be smoke-tested quickly.
     """
     paths = config_paths(config_path)
     raw_config = load_config(paths)
@@ -1001,10 +1067,12 @@ def train_from_config(
     training_config.setdefault('grad_clip_max_norm', 1.0)
     training_config.setdefault('use_ddp', True)
     training_config.setdefault('ddp_backend', 'nccl')
-    num_validation_examples = training_config.setdefault('num_validation_examples', 1000)
+    training_config.setdefault('num_validation_examples', 1000)
 
     if not isinstance(training_config, dict):
         raise TypeError("The 'training' configuration section must be a mapping.")
+    if testmode:
+        _apply_testmode(training_config, globals())
     training_config.update({key: value for key, value in overrides.items() if value is not None})
     return train(raw_config, device=device)
 

@@ -57,9 +57,32 @@ def test_train_command_passes_cli_overrides(monkeypatch) -> None:
                 "device": "cpu",
                 "wandb_mode": "disabled",
                 "tag": "test-run",
+                "testmode": False,
             },
         )
     ]
+
+
+def test_train_command_passes_testmode(monkeypatch) -> None:
+    calls = []
+    fake_training = types.ModuleType("euclid_multiprobe_deeplss_training.training")
+    fake_training.train_from_config = lambda config_path, **kwargs: calls.append((config_path, kwargs))
+    monkeypatch.setitem(sys.modules, "euclid_multiprobe_deeplss_training.training", fake_training)
+
+    assert main(["--config", "configs/example.yaml", "train", "--testmode"]) == 0
+    assert calls[0][0] == "configs/example.yaml"
+    assert calls[0][1]["testmode"] is True
+
+
+def test_train_multi_command_passes_testmode(monkeypatch) -> None:
+    calls = []
+    fake_training = types.ModuleType("euclid_multiprobe_deeplss_training.training_multi")
+    fake_training.train_from_config = lambda config_path, **kwargs: calls.append((config_path, kwargs))
+    monkeypatch.setitem(sys.modules, "euclid_multiprobe_deeplss_training.training_multi", fake_training)
+
+    assert main(["--config", "configs/example.yaml", "train_multi", "--testmode"]) == 0
+    assert calls[0][0] == "configs/example.yaml"
+    assert calls[0][1]["testmode"] is True
 
 
 def test_train_command_passes_multiple_configs(monkeypatch) -> None:
@@ -231,6 +254,102 @@ def test_train_from_config_merges_comma_separated_config_paths(tmp_path, monkeyp
         "batch_size": 8,
         "model": {"width": 64, "depth": 4},
     }
+
+
+def test_apply_testmode_overrides_schedule_and_logs_changes() -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("wandb")
+
+    from euclid_multiprobe_deeplss_training import training
+
+    config = {
+        "validation_every_steps": 1000,
+        "checkpoint_every_steps": 10000,
+        "num_validation_examples": 1000,
+    }
+    constants = {
+        "_LOSS_LOG_EVERY_STEPS": 20,
+        "_IO_STATS_EVERY_STEPS": 1000,
+        "_GRADIENT_STATS_EVERY_STEPS": 1000,
+    }
+    messages: list[str] = []
+
+    training._apply_testmode(config, constants, types.SimpleNamespace(warning=messages.append))
+
+    assert config == {
+        "validation_every_steps": 10,
+        "checkpoint_every_steps": 20,
+        "num_validation_examples": 10,
+    }
+    assert constants == {
+        "_LOSS_LOG_EVERY_STEPS": 10,
+        "_IO_STATS_EVERY_STEPS": 20,
+        "_GRADIENT_STATS_EVERY_STEPS": 20,
+    }
+    logged = "\n".join(messages)
+    assert "TESTMODE" in logged
+    assert "training.validation_every_steps: 1000 -> 10" in logged
+    assert "training.checkpoint_every_steps: 10000 -> 20" in logged
+    assert "training.num_validation_examples: 1000 -> 10" in logged
+    assert "_LOSS_LOG_EVERY_STEPS: 20 -> 10" in logged
+    assert "_IO_STATS_EVERY_STEPS: 1000 -> 20" in logged
+    assert "_GRADIENT_STATS_EVERY_STEPS: 1000 -> 20" in logged
+
+
+def _testmode_config_file(tmp_path):
+    config_path = tmp_path / "training.yaml"
+    config_path.write_text(
+        "training:\n"
+        "  validation_every_steps: 1000\n"
+        "  checkpoint_every_steps: 10000\n"
+        "  num_validation_examples: 1000\n",
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def test_train_from_config_testmode_uses_fast_schedule(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("wandb")
+
+    from euclid_multiprobe_deeplss_training import training
+
+    captured = {}
+    monkeypatch.setattr(training, "train", lambda cfg, *, device=None: captured.update(config=cfg) or {"step": 0})
+    for name in ("_LOSS_LOG_EVERY_STEPS", "_IO_STATS_EVERY_STEPS", "_GRADIENT_STATS_EVERY_STEPS"):
+        monkeypatch.setattr(training, name, getattr(training, name))
+
+    training.train_from_config(_testmode_config_file(tmp_path), testmode=True)
+
+    settings = captured["config"]["training"]
+    assert settings["validation_every_steps"] == 10
+    assert settings["checkpoint_every_steps"] == 20
+    assert settings["num_validation_examples"] == 10
+    assert training._LOSS_LOG_EVERY_STEPS == 10
+    assert training._IO_STATS_EVERY_STEPS == 20
+    assert training._GRADIENT_STATS_EVERY_STEPS == 20
+
+
+def test_train_multi_from_config_testmode_uses_fast_schedule(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("torch")
+    pytest.importorskip("wandb")
+
+    from euclid_multiprobe_deeplss_training import training_multi
+
+    captured = {}
+    monkeypatch.setattr(training_multi, "train", lambda cfg, *, device=None: captured.update(config=cfg) or {"step": 0})
+    for name in ("_LOSS_LOG_EVERY_STEPS", "_IO_STATS_EVERY_STEPS", "_GRADIENT_STATS_EVERY_STEPS"):
+        monkeypatch.setattr(training_multi, name, getattr(training_multi, name))
+
+    training_multi.train_from_config(_testmode_config_file(tmp_path), testmode=True)
+
+    settings = captured["config"]["training"]
+    assert settings["validation_every_steps"] == 10
+    assert settings["checkpoint_every_steps"] == 20
+    assert settings["num_validation_examples"] == 10
+    assert training_multi._LOSS_LOG_EVERY_STEPS == 10
+    assert training_multi._IO_STATS_EVERY_STEPS == 20
+    assert training_multi._GRADIENT_STATS_EVERY_STEPS == 20
 
 
 def test_reduce_mean_without_initialized_process_group_returns_local_copy() -> None:
