@@ -23,19 +23,20 @@ class OntheflyPipeline:
     """
     Sets up a dataset for the onthefly cosmologies.
 
-    A smoother must accept dense ``(batch, pixels, channels)`` inputs and
-    weights. Channel lists are stacked at that boundary and restored afterwards.
+    Channel lists are stacked at that boundary and restored afterwards.
     The physics model returns ``(inputs, weights, targets)``. Each batch yields
     ``(inputs, weights, targets, indices)``, preserving the physics weights.
     """
     def __init__(
-        self, webds_pattern, batch_size, physics_model, smoother=None, downsampler=None,
+        self, 
+        webds_pattern, 
+        batch_size, 
+        physics_model, 
+        batch_sampler=None,
         device="cuda", validation=False, num_workers=1, seed=None, infer_shapes=True,
     ):
 
         self.physics_model = physics_model
-        self.smoother = smoother
-        self.downsampler = downsampler
         self.device = device
         self.batch_size = batch_size
         self.seed = seed
@@ -76,7 +77,6 @@ class OntheflyPipeline:
         self.loader = webdataset.WebLoader(
                         dataset,
                         pin_memory=torch.device(device).type == "cuda",
-                        # batch_size=None,
                         num_workers=num_workers, 
                         **worker_options,
                         batch_size=self.batch_size,
@@ -111,27 +111,11 @@ class OntheflyPipeline:
                 # move to GPU
                 batch = tuple(tensor.to(self.device, non_blocking=True) for tensor in batch)
 
-                if self.downsampler is not None:
-                    batch = (self.downsampler(batch[0]), batch[1], batch[2])
-
                 # add physics augmentations
                 inputs, weights, targets = self.physics_model(batch)
 
                 for i, inp in enumerate(inputs):
                     LOGGER.debug(f"OntheflyPipeline: Batch {batch_count:>6d} inputs[{i}].shape={inp.shape} dtype={inp.dtype}")
-                
-                # Use the statistical weights of the physics channels before smoothing.
-                if self.smoother is not None:
-                    if isinstance(inputs, (list, tuple)):
-                        # The scale-cut layer uses a dense channel axis. Restore
-                        # each channel's dtype afterwards, including scalar maps.
-                        smoothed = self.smoother(torch.stack(inputs, dim=-1), torch.stack(weights, dim=-1))
-                        inputs = [
-                            (channel if original.is_complex() else channel.real).to(original.dtype)
-                            for channel, original in zip(smoothed.unbind(dim=-1), inputs, strict=True)
-                        ]
-                    else:
-                        inputs = self.smoother(inputs, weights)
 
             LOGGER.debug(f"Batch {batch_count:>6d} physics len {len(inputs)}")
 

@@ -46,8 +46,6 @@ def modelprofile(
         webds_pattern=config.training['records_pattern'],
         batch_size=config.training['batch_size'],
         physics_model=physics_model,
-        smoother=None,
-        downsampler=None,
         num_workers=config.training['num_workers'],
         device=device,
     )
@@ -274,7 +272,7 @@ def _profile_stages(
     """Profile the loader, forward and backward stages for a bounded number of batches."""
     from torch.profiler import ProfilerActivity, profile, schedule, tensorboard_trace_handler
 
-    prof_schedule = schedule(wait=2, warmup=2, active=5, repeat=1)
+    prof_schedule = schedule(wait=2, warmup=2, active=20, repeat=1)
 
     profiler_activities = [ProfilerActivity.CPU]
     if torch.cuda.is_available():
