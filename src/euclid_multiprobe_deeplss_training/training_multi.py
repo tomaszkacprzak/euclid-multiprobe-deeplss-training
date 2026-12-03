@@ -395,11 +395,18 @@ def train(
         physics_args = dict(settings.get("physics_model_args", {}))
         if settings["physics_model"] == "onthefly_linear_shear":
             physics_args["smoothers_dir"] = checkpoint_dir / "smoothers" if checkpoint_dir is not None else None
+        
         # Match the single-model trainer's stochastic physics seed.
         physics_model = physics_class(
-            config.forward_model, scalers=True, device=device, seed=int(time.time()),
-            nside=nside, indices_pixels=indices_pixels, **physics_args,
+            config.forward_model, 
+            scalers=True, 
+            device=device, 
+            seed=int(time.time()),
+            nside=nside, 
+            indices_pixels=indices_pixels, 
+            **physics_args,
         ).to(device)
+        
         loader_kwargs = {
             "webds_pattern": settings["records_pattern"],
             "batch_size": settings["batch_size"],
@@ -413,30 +420,62 @@ def train(
         restored_steps = {}
         for name, model_config in configs.items():
             model_settings = model_config.training
+
+            #
+            # encoder
+            #
+
             encoder = build_encoder(
-                model_settings["encoder_name"], num_channels=physics_model.num_channels,
-                embed_dim=model_settings["embed_dim"], num_pixels=loader_training.num_pixels,
-                nside=nside, nside_down=int(config.forward_model["analysis"]["n_side_down"]),
-                encoder_args=model_settings["encoder_args"], batch_size=settings["batch_size"],
-                indices=indices_pixels, physics_model=physics_model, device=device,
+                model_settings["encoder_name"], 
+                num_input_maps=physics_model.num_channels,
+                embed_dim=model_settings["embed_dim"], 
+                num_pixels=loader_training.num_pixels,
+                nside=nside, 
+                nside_down=int(config.forward_model["analysis"]["n_side_down"]),
+                encoder_args=model_settings["encoder_args"], 
+                batch_size=settings["batch_size"],
+                indices=indices_pixels, 
+                physics_model=physics_model, 
+                device=device,
             ).to(device)
+            
             single.torchinfo.summary(
-                encoder.trainable_sequence, input_size=encoder.trainable_input_shape,
+                encoder.trainable_sequence, 
+                input_size=encoder.trainable_input_shape,
                 col_names=["input_size", "output_size", "num_params", "kernel_size", "mult_adds", "trainable"],
                 col_width=40,
             )
+
+            #
+            # loss
+            #
+
             model_loss = build_loss(
-                model_settings["loss_function"], encoder=encoder, num_targets=physics_model.num_targets,
-                embed_dim=model_settings["embed_dim"], batch_size=settings["batch_size"],
+                model_settings["loss_function"], 
+                encoder=encoder, 
+                num_targets=physics_model.num_targets,
+                embed_dim=model_settings["embed_dim"], 
+                batch_size=settings["batch_size"],
                 loss_args=model_settings["loss_args"],
             ).to(device)
+
             if ddp_enabled and any(parameter.requires_grad for parameter in model_loss.parameters()):
                 ignored_buffers = _exclude_static_ddp_buffers(model_loss)
                 if ignored_buffers:
                     LOGGER.info(f"Model {name}: excluded {len(ignored_buffers)} fixed geometry buffers from DDP synchronization")
                 kwargs = {"device_ids": [local_rank], "output_device": local_rank} if device.type == "cuda" else {}
                 model_loss = DDP(model_loss, **kwargs)
+
+            #
+            # optimizer
+            #
+
             optimizer = torch.optim.AdamW(model_loss.parameters(), lr=model_settings["learning_rate"], weight_decay=1e-4)
+
+            #
+            # state
+            #
+           
             LOGGER.info(f"Model {name}: encoder={model_settings['encoder_name']}, loss={model_settings['loss_function']}\n{optimizer}")
             state = _ModelState(
                 config=model_config, encoder=encoder, model_loss=model_loss, optimizer=optimizer,
@@ -449,6 +488,10 @@ def train(
                     model_settings["resume_from_checkpoint"], model_loss, optimizer, device,
                 )
                 state.wandb_info = single._wandb_info_from_checkpoint(model_settings["resume_from_checkpoint"])
+
+        #
+        # initialize session
+        #
 
         if len(set(restored_steps.values())) != 1:
             raise ValueError(f"All encoder checkpoints must have the same step; got {restored_steps}.")
@@ -469,14 +512,29 @@ def train(
             previous_read, previous_write = single.tree_io_counters()
             previous_io_time = time.perf_counter()
         LOGGER.info(f"Training loop starting with num_epochs={settings['num_epochs']} batch_size={settings['batch_size']}")
+
+        #
+        # main training loop
+        #
+
         for epoch in range(settings["num_epochs"] or 10**12):
             with torch.profiler.record_function("training_loop"):
                 LOGGER.timer.start("10steps")
                 train_timer.start()
+
+                #
+                # loop over single epoch
+                #
+
                 for maps, weights, labels, _indices in loader_training:
                     step += 1
                     session_step += 1
                     batch_losses = []
+
+                    #
+                    # update multiple models
+                    #
+
                     for name, state in states.items():
                         state.model_loss.train()
                         state.optimizer.zero_grad(set_to_none=True)
@@ -506,13 +564,21 @@ def train(
                     train_examples_seen += labels.shape[0]
                     train_timer.stop()
 
+                    #
+                    # fine-grained logging
+                    #
+
                     if step % _LOSS_LOG_EVERY_STEPS == 0:
                         # Every rank participates, even when only rank zero has
                         # W&B runs. Gradients continue synchronizing each step.
+
+                        # mean losses
                         mean_losses = single.reduce_mean(loss_sums / loss_window_steps).cpu().tolist()
                         loss_sums.zero_()
                         loss_window_steps = 0
                         shared_logs = {}
+
+                        # wandb logging
                         if has_wandb:
                             shared_logs.update(single.get_examples_stats(train_examples_seen, train_timer.elapsed()))
                             if step % _IO_STATS_EVERY_STEPS == 0:
@@ -527,6 +593,8 @@ def train(
                             if step <= 100:
                                 shared_logs.update(single.get_tensor_stats(maps, "maps"))
                                 shared_logs.update(single.get_tensor_stats(labels, "labels"))
+
+                        # loop over models
                         for (name, state), mean_loss in zip(states.items(), mean_losses, strict=True):
                             state.train_losses.append(mean_loss)
                             if has_wandb and state.run is not None:
@@ -571,6 +639,11 @@ def train(
         if single._is_main_process():
             _save_checkpoints(states, step, include_step=False)
         single._ddp_barrier()
+
+        #
+        # output
+        #
+        
         return {
             "step": step,
             "models": {
@@ -582,6 +655,7 @@ def train(
                 for name, state in states.items()
             },
         }
+
     finally:
         try:
             for name, state in states.items():

@@ -52,7 +52,7 @@ def build_encoder(encoder_name: str,
 
     elif encoder_name == "corrs_transformer":
 
-        from .transformer_corrs import ShiftedWindowTransformerCorrNetwork
+        from .corrs_transformer import ShiftedWindowTransformerCorrNetwork
         constructor_args = {
             "batch_size": batch_size,
             "indices": indices,
