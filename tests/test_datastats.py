@@ -10,7 +10,7 @@ def test_datastats_prints_channel_statistics(monkeypatch, capsys, tmp_path) -> N
     from euclid_multiprobe_deeplss_training import datastats
 
     class FakePhysicsModel:
-        num_channels = 2
+        num_maps = 2
 
         def __init__(self, forward_model, *, scalers, device, nside, indices_pixels):
             assert scalers is True

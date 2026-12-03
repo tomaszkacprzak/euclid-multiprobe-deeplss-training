@@ -34,9 +34,9 @@ def _batches():
 
 
 class _PhysicsModel(torch.nn.Module):
-    num_channels = 2
+    num_maps = 2
     num_targets = 2
-    channel_spins = [2, 0]
+    maps_spins = [2, 0]
     params = ["omega_m", "sigma8"]
 
     def __init__(self, _config, **kwargs):
@@ -197,7 +197,7 @@ def _patch_modelprofile(monkeypatch):
         assert name == "corrs_transformer"
         assert isinstance(kwargs["physics_model"], _PhysicsModel)
         assert kwargs["embed_dim"] == 2
-        assert kwargs["num_channels"] == 2
+        assert kwargs["num_input_maps"] == 2
         return Encoder()
 
     def build_loss(name, *, encoder, **kwargs):

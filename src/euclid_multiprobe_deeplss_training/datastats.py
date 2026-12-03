@@ -48,7 +48,7 @@ def datastats(config_or_path: ConfigPaths | Mapping[str, Any] | Config) -> list[
 
     smoothing_model = NestChannelScalecut(nside=config.forward_model["analysis"]["n_side"],
                         nside_base=config.forward_model["analysis"]["n_side_down"],
-                        nside_lower=[min(512, config.forward_model["analysis"]["n_side"])] * physics_model.num_channels,
+                        nside_lower=[min(512, config.forward_model["analysis"]["n_side"])] * physics_model.num_maps,
                         operator="mean").to(device)
 
     loader = OntheflyPipeline(

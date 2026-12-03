@@ -15,9 +15,9 @@ def test_predict_builds_models_with_training_physics_configuration(monkeypatch, 
     captured = {}
 
     class FakePhysicsModel(nn.Module):
-        num_channels = 2
+        num_maps = 2
         num_targets = 1
-        channel_spins = [0, 2]
+        maps_spins = [0, 2]
         params = ["omega_m"]
 
         def __init__(self, forward_model, **kwargs):

@@ -125,7 +125,7 @@ def calccorrs(
     from nestcorr.nestcorr import NestcorrFastFootprint
 
     LOGGER.info(f"Using NestcorrFastFootprint with L={L}")
-    spins = torch.as_tensor(physics_model.channel_spins).detach().cpu().tolist()
+    spins = torch.as_tensor(physics_model.maps_spins).detach().cpu().tolist()
     correlator = NestcorrFastFootprint(
         L,
         spins,

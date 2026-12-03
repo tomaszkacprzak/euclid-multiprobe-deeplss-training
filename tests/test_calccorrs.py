@@ -113,8 +113,8 @@ def _check_calccorrs_with_cache(tmp_path, monkeypatch, cache_case, device_source
     calls = {}
 
     class PhysicsModel(torch.nn.Module):
-        num_channels = 2
-        channel_spins = [0, 2]
+        num_maps = 2
+        maps_spins = [0, 2]
         params = ["omega_m"]
 
         def __init__(self, _config, **kwargs):

@@ -32,7 +32,7 @@ class _Smoother(nn.Module):
 def test_shear_scale_cuts_process_every_channel(small, large, factor):
     model = OntheflyPhysicsModelLinearShear.__new__(OntheflyPhysicsModelLinearShear)
     nn.Module.__init__(model)
-    model.num_channels = 18
+    model.num_maps = 18
     model.small_scale_selection = {"WL": 4, "GC": 16} if small else None
     model.large_scale_selection = 6 if large else None
     model.small_scale_smoothers = nn.ModuleList([_Smoother(0.5, j < 6) for j in range(18)])

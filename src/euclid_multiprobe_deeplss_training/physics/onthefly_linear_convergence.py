@@ -67,14 +67,14 @@ class OntheflyPhysicsModelLinearConvergence(nn.Module):
         self.sample_uniform_lo = torch.tensor(0., device=self.device, dtype=torch.float32)
         self.sample_uniform_hi = torch.tensor(2 * math.pi, device=self.device, dtype=torch.float32)
         self.num_targets = len(self.params)
-        self.num_channels = 18
-        self.channel_spins = torch.from_numpy(np.array([0]*18)).to(self.device)
+        self.num_maps = 18
+        self.maps_spins = torch.from_numpy(np.array([0]*18)).to(self.device)
         # self.param_names = ['Om', 's8', 'Ob', 'H0', 'ns', 'w0', 'bary_Mc', 'bary_nu', 'Aia', 'n_Aia', 'bg1', 'bg2', 'bg3', 'bg4', 'bg5', 'bg6', 'bsc1', 'bsc2', 'bsc3', 'bsc4', 'bsc5', 'bsc6']
         self.scalers = scalers
         self.randomize_astro_params = randomize_astro_params
         if self.scalers:
             self.set_scalers()
-        LOGGER.info(f"Created physics model Linear, num_channels={self.num_channels}, num_targets={self.num_targets}, apply_scalers={self.scalers}, shape_noise_std={self.shape_noise_std}")
+        LOGGER.info(f"Created physics model Linear, num_maps={self.num_maps}, num_targets={self.num_targets}, apply_scalers={self.scalers}, shape_noise_std={self.shape_noise_std}")
                 
 
     def set_scalers(self):

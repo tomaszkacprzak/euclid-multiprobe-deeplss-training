@@ -9,7 +9,7 @@ def test_parameter_names_from_physics_model_uses_all_params() -> None:
     from euclid_multiprobe_deeplss_training.plots import parameter_names_from_physics_model
 
     class PhysicsModel:
-        all_params = ["omega_m", "sigma8"]
+        params = ["omega_m", "sigma8"]
 
     assert parameter_names_from_physics_model(PhysicsModel()) == ["omega_m", "sigma8"]
 

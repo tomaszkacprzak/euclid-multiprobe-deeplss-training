@@ -27,9 +27,9 @@ def training_harness(monkeypatch, tmp_path):
     )
 
     class Physics(nn.Module):
-        num_channels = 1
+        num_maps = 1
         num_targets = 1
-        channel_spins = torch.tensor([2])
+        maps_spins = torch.tensor([2])
 
         def __init__(self, _config, **_kwargs):
             super().__init__()
