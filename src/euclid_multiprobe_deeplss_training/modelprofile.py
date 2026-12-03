@@ -1,14 +1,16 @@
-"""Transformer forward-pass profiling command for DeepLSS training records."""
+"""Stage profiling command for DeepLSS training records."""
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import torch
 
 from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
-from euclid_multiprobe_deeplss_training.networks.builder import build_encoder
+from euclid_multiprobe_deeplss_training.networks.builder import build_encoder, build_loss
 
 from .datastats import print_profiler_stats
 from .training import iter_tensors, load_physics_model_class
@@ -17,50 +19,144 @@ from .utils.logger import get_logger
 
 LOGGER = get_logger(__file__)
 
+PROFILE_STAGES = ("loader", "forward", "backward", "all")
+_MAX_PROFILED_BATCHES = 20
 
-def modelprofile(config_or_path: ConfigPaths | Mapping[str, Any] | Config) -> list[torch.Tensor]:
-    """Profile untrained nested-transformer forward passes over pipeline batches."""
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    LOGGER.info(f"Using device: {device}")
+
+def modelprofile(
+    config_or_path: ConfigPaths | Mapping[str, Any] | Config,
+    *,
+    stage: str = "all",
+    device: torch.device | str | None = None,
+) -> list[torch.Tensor]:
+    """Profile selected stages of the training pipeline over dataset batches.
+
+    ``stage`` selects what is measured:
+
+    * ``loader``: the dataloader, batch preparation and the on-the-fly physics
+      transformations (including smoothing), without running the network.
+    * ``forward``: the encoder and loss forward pass only.
+    * ``backward``: the forward pass together with its backpropagation.
+    * ``all``: the loader, forward and backward stages together.
+
+    Multi-model configurations are rejected; profiling is only supported for
+    the single-model layout used by ``train``.
+    """
+    if stage not in PROFILE_STAGES:
+        raise ValueError(
+            f"Unknown modelprofile stage {stage!r}; choose one of {PROFILE_STAGES}."
+        )
+
     config = _coerce_config(config_or_path)
+    _require_single_model_config(config)
 
-    indices = load_pixel_file(config.forward_model)[0]
-    physics_model_class = load_physics_model_class(config.training['physics_model'])
-    physics_model = physics_model_class(
-        config.forward_model,
-        scalers=True,
-        device=device,
-        nside=config.forward_model["analysis"]["n_side"],
-        indices_pixels=indices,
-        **config.training.get('physics_model_args', {}),
-    ).to(device)
+    device = _resolve_device(device)
+    LOGGER.info(f"Using device: {device}")
+    LOGGER.info(f"Profiling stage: {stage}")
 
+    physics_model, indices = _build_physics_model(config, device)
+
+    needs_model = stage != "loader"
     loader = OntheflyPipeline(
         webds_pattern=config.training['records_pattern'],
         batch_size=config.training['batch_size'],
         physics_model=physics_model,
         smoother=None,
+        downsampler=None,
         num_workers=config.training['num_workers'],
         device=device,
+        # The loader evaluates physics once to infer ``num_pixels``.  The
+        # loader-only stage does not need those shapes, so it skips that pass.
+        infer_shapes=needs_model,
     )
 
-    model = build_encoder(
+    model = None
+    if needs_model:
+        model = _build_model(config, physics_model, indices, loader, device)
+
+    return _profile_stages(loader, model, stage=stage)
+
+
+def _resolve_device(device: torch.device | str | None) -> torch.device:
+    """Return the requested device, defaulting to CUDA when available."""
+    if device is None:
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(device)
+
+
+def _require_single_model_config(config: Config) -> None:
+    """Reject multi-model configurations, which modelprofile does not support."""
+    specifications = config.training.get("encoder_models")
+    if specifications:
+        raise ValueError(
+            "modelprofile supports a single-model configuration only; "
+            "remove 'training.encoder_models' (multi-model) or pass a single-model config."
+        )
+
+
+def _build_physics_model(config: Config, device: torch.device) -> tuple[torch.nn.Module, Any]:
+    """Create the physics model exactly as the single-model trainer does."""
+    indices = load_pixel_file(config.forward_model)[0]
+    nside = config.forward_model["analysis"]["n_side"]
+    # Match training: a non-reproducible seed for the stochastic physics.
+    seed = int(time.time())
+
+    physics_model_args = dict(config.training.get('physics_model_args', {}))
+    if config.training.get('physics_model') == 'onthefly_linear_shear':
+        # Share the smoother cache location used by training runs.
+        checkpoint_dir = config.training.get('checkpoint_dir')
+        physics_model_args['smoothers_dir'] = (
+            Path(checkpoint_dir) / config.training.get('tag', 'modelprofile') / 'smoothers'
+            if checkpoint_dir else None
+        )
+
+    physics_model_class = load_physics_model_class(config.training['physics_model'])
+    physics_model = physics_model_class(
+        config.forward_model,
+        scalers=True,
+        device=device,
+        seed=seed,
+        nside=nside,
+        indices_pixels=indices,
+        **physics_model_args,
+    ).to(device)
+    return physics_model, indices
+
+
+def _build_model(
+    config: Config,
+    physics_model: torch.nn.Module,
+    indices: Any,
+    loader: OntheflyPipeline,
+    device: torch.device,
+) -> torch.nn.Module:
+    """Build the encoder and wrap it in the configured loss model."""
+    encoder = build_encoder(
         config.training['encoder_name'],
         num_channels=physics_model.num_channels,
         embed_dim=config.training['embed_dim'],
         num_pixels=loader.num_pixels,
         nside=int(config.forward_model["analysis"]["n_side"]),
         nside_down=int(config.forward_model["analysis"]["n_side_down"]),
-        encoder_args=config.training['encoder_args'],
+        encoder_args=config.training.get('encoder_args', {}),
         batch_size=config.training['batch_size'],
         indices=indices,
         physics_model=physics_model,
         device=device,
     ).to(device)
-    model.eval()
-    LOGGER.info(f"Profiling model: {model.__class__.__name__}")
-
-    return _profile_loader_forward_passes(loader, model, config=config)
+    model = build_loss(
+        config.training['loss_function'],
+        encoder=encoder,
+        num_targets=physics_model.num_targets,
+        embed_dim=config.training['embed_dim'],
+        batch_size=config.training['batch_size'],
+        loss_args=config.training.get('loss_args', {}),
+    ).to(device)
+    LOGGER.info(
+        f"Profiling model: {model.__class__.__name__} "
+        f"(encoder {encoder.__class__.__name__})"
+    )
+    return model
 
 
 def _register_model_specification_hooks(model: torch.nn.Module) -> tuple[list[tuple[str, str, str, str, str, str, int]], list[Any]]:
@@ -184,20 +280,25 @@ def _print_table(headers: list[str], rows: list[tuple[str, ...]]) -> None:
     print()
 
 
-def modelprofile_from_config(config_path: ConfigPaths) -> list[torch.Tensor]:
-    """Run modelprofile from a YAML config file."""
+def modelprofile_from_config(config_path: ConfigPaths, *, stage: str = "all") -> list[torch.Tensor]:
+    """Run modelprofile from one or more YAML config files."""
     paths = config_paths(config_path)
     raw_config = load_config(paths)
-    return modelprofile(raw_config)
+    return modelprofile(raw_config, stage=stage)
 
 
-def _profile_loader_forward_passes(
+def _profile_stages(
     dataloader: Iterable,
-    model: torch.nn.Module,
+    model: torch.nn.Module | None,
     *,
-    config: Config,
+    stage: str,
+    max_batches: int = _MAX_PROFILED_BATCHES,
 ) -> list[torch.Tensor]:
+    """Profile the requested pipeline stages for a bounded number of batches."""
     from torch.profiler import ProfilerActivity, profile, schedule, tensorboard_trace_handler
+
+    run_forward = stage in ("forward", "backward", "all")
+    run_backward = stage in ("backward", "all")
 
     outputs: list[torch.Tensor] = []
     prof_schedule = schedule(wait=2, warmup=2, active=5, repeat=1)
@@ -206,9 +307,15 @@ def _profile_loader_forward_passes(
     if torch.cuda.is_available():
         profiler_activities.append(ProfilerActivity.CUDA)
 
-    specification_rows, specification_hooks = _register_model_specification_hooks(model)
-    should_print_specification = True
+    specification_rows: list[tuple[str, str, str, str, str, str, int]] = []
+    specification_hooks: list[Any] = []
+    if model is not None:
+        specification_rows, specification_hooks = _register_model_specification_hooks(model)
+        # Backpropagation needs the training-mode forward path, matching train().
+        model.train(run_backward)
+    should_print_specification = model is not None
 
+    iterator = iter(dataloader)
     with profile(
         activities=profiler_activities,
         schedule=prof_schedule,
@@ -217,93 +324,43 @@ def _profile_loader_forward_passes(
         profile_memory=True,
         with_stack=True,
     ) as prof:
-        with torch.no_grad():
-            for batch_count, (maps, weights, _labels, _indices) in enumerate(dataloader):
-                LOGGER.debug(
-                    "Batch %s encoder input shapes=%s size=%.2f MB",
-                    batch_count,
-                    _format_tensor_shapes(maps),
-                    sum(m.numel() * m.itemsize for m in iter_tensors(maps)) / 1024**2,
-                )
-                output = model(maps, weights)
-                if should_print_specification:
-                    for handle in specification_hooks:
-                        handle.remove()
-                    _print_model_specification_table(model, specification_rows)
-                    should_print_specification = False
+        for _batch_count in range(max_batches):
+            with torch.profiler.record_function("stage/loader"):
+                try:
+                    maps, weights, labels, _indices = next(iterator)
+                except StopIteration:
+                    break
+
+            LOGGER.debug(
+                "Batch encoder input shapes=%s size=%.2f MB",
+                _format_tensor_shapes(maps),
+                sum(m.numel() * m.itemsize for m in iter_tensors(maps)) / 1024**2,
+            )
+
+            if run_backward:
+                with torch.profiler.record_function("stage/forward"):
+                    output = model(maps, weights, labels)
+                with torch.profiler.record_function("stage/backward"):
+                    output.backward()
+                model.zero_grad(set_to_none=True)
+                outputs.append(output.detach().cpu())
+            elif run_forward:
+                with torch.no_grad(), torch.profiler.record_function("stage/forward"):
+                    output = model(maps, weights, labels)
                 outputs.append(output.detach().cpu())
 
-                if any(m.is_cuda for m in iter_tensors(maps)):
-                    torch.cuda.synchronize()
-                prof.step()
+            if should_print_specification:
+                for handle in specification_hooks:
+                    handle.remove()
+                _print_model_specification_table(model, specification_rows)
+                should_print_specification = False
 
-                if batch_count + 1 == 20:
-                    break
+            if any(m.is_cuda for m in iter_tensors(maps)):
+                torch.cuda.synchronize()
+            prof.step()
 
     print_profiler_stats(prof)
     return outputs
-
-
-def _prepare_transformer_batch(maps: torch.Tensor, *, config: Config) -> torch.Tensor:
-    """Convert pipeline maps shaped ``(B, P, C)`` to nested transformer input."""
-    if maps.ndim != 3:
-        raise ValueError(f"Expected maps with shape (batch, pixels, channels), got {tuple(maps.shape)}")
-
-    batch_size, num_pixels, num_channels = maps.shape
-    print(f"maps.shape: {maps.shape}")
-
-    num_top_level_tokens = _calculate_num_top_level_tokens(config, num_pixels)
-    if num_pixels % num_top_level_tokens != 0:
-        raise ValueError(f"Cannot split {num_pixels} pixels into {num_top_level_tokens} top-level tokens")
-
-    nested_factor = num_pixels // num_top_level_tokens
-    nested_levels = 0
-    while nested_factor > 1 and nested_factor % 4 == 0:
-        nested_levels += 1
-        nested_factor //= 4
-
-    if nested_factor != 1:
-        raise ValueError(f"Pixel ratio {num_pixels // num_top_level_tokens} is not a power of 4")
-
-    nested_shape = (4,) * nested_levels
-    return maps.movedim(2, 1).contiguous().reshape(batch_size, num_channels, num_top_level_tokens, *nested_shape)
-
-
-def _calculate_num_top_level_tokens(config: Config, num_pixels: int) -> int:
-    """Calculate the number of top-level tokens for the nested transformer."""
-    """
-    Calculate the number of top-level tokens for the nested transformer.
-
-    Args:
-        config: The training configuration.
-        num_pixels: The number of pixels in the map.
-
-    Returns:
-        The number of top-level tokens.
-    """
-
-    import healpy as hp
-
-    analysis_config = config.forward_model.get("analysis", {}) if isinstance(config.forward_model, Mapping) else {}
-    nside_down = analysis_config.get("n_side_down")
-    nside = analysis_config.get("n_side")
-    assert nside_down is not None
-    assert nside is not None
-
-    num_pixels_nside = hp.nside2npix(nside)
-    num_pixels_nside_down = hp.nside2npix(nside_down)
-
-    print("nside_down:", nside_down, "num_pixels:", num_pixels)
-   
-
-    num_pixels_per_top_level_token = num_pixels_nside //num_pixels_nside_down
-    print("num_pixels_per_top_level_token:", num_pixels_per_top_level_token)
-
-    num_top_level_tokens = num_pixels // num_pixels_per_top_level_token
-    print("num_top_level_tokens:", num_top_level_tokens)
-      
-
-    return num_top_level_tokens
 
 
 def _coerce_config(config_or_path: ConfigPaths | Mapping[str, Any] | Config) -> Config:
