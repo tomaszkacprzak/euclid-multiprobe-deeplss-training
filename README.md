@@ -340,14 +340,21 @@ does not select a single input tar shard.
 ### 6. `modelprofile` — inspect model cost (optional)
 
 **Config:** `forward_model` and `training`: records/batching, resolutions,
-`physics_model`, `physics_model_args`, `encoder_name`, `encoder_args` and
-`embed_dim`. The profiler passes per-channel maps from the configured physics
-model directly to the configured encoder, as training does.
-**Additional arguments:** none.
+`physics_model`, `physics_model_args`, `encoder_name`, `encoder_args`, `embed_dim`
+and `loss_function`/`loss_args`. The profiler creates the same physics model,
+dataloader, encoder and loss model as `train` and passes per-channel maps from
+the configured physics model directly to the configured encoder. Multi-model
+configurations (`training.encoder_models`) are rejected; use a single-model
+configuration.
+
+| Additional argument | Meaning / default |
+| --- | --- |
+| `--stage {loader,forward,backward,all}` | Which stage to profile (default `all`): `loader` runs only the dataloader, batch preparation and physics transforms (including smoothing); `forward` runs the encoder and loss; `backward` also backpropagates; `all` covers loader, forward and backward. |
+
 **Output:** model specifications, tensor shapes and timing/memory profiler
 summaries, with scheduled traces under `torch_profiler_logs/`. It profiles up
-to 20 forward batches without fitting or saving a checkpoint. Device selection
-is automatic.
+to 20 batches without fitting or saving a checkpoint. Device selection is
+automatic.
 
 ### 7. `train` — fit the neural model
 
