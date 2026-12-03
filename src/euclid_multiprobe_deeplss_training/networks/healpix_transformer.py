@@ -32,8 +32,8 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
         self.nside_down = nside_down
         self.num_pixels = num_pixels
         self.num_input_maps = num_input_maps
-        self.num_scalar_maps = int(torch.sum(torch.where(spins==0, 1, spins)))
-        self.num_complex_maps = int(torch.sum(torch.where(spins==2, 1, spins)))
+        self.num_scalar_maps = int(torch.sum(torch.where(spins==0, 1, 0)))
+        self.num_complex_maps = int(torch.sum(torch.where(spins==2, 1, 0)))
         self.num_channels = int(self.num_scalar_maps + 2*self.num_complex_maps)
         self.num_nested_levels =  hp.nside2order(nside) - hp.nside2order(nside_down)
        
