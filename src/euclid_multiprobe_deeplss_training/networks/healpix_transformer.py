@@ -32,9 +32,9 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
         self.nside_down = nside_down
         self.num_pixels = num_pixels
         self.num_input_maps = num_input_maps
-        self.num_scalar_maps = torch.sum(torch.where(spins==0, 1, spins))
-        self.num_complex_maps = torch.sum(torch.where(spins==2, 1, spins))
-        self.num_channels = self.num_scalar_maps + 2*self.num_complex_maps
+        self.num_scalar_maps = int(torch.sum(torch.where(spins==0, 1, spins)))
+        self.num_complex_maps = int(torch.sum(torch.where(spins==2, 1, spins)))
+        self.num_channels = int(self.num_scalar_maps + 2*self.num_complex_maps)
         self.num_nested_levels =  hp.nside2order(nside) - hp.nside2order(nside_down)
        
         # get the number of top-level healpix pixels present in the map, at nside_down
@@ -57,12 +57,12 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
             self.nester,
             self.transformer,
         )
-        self.trainable_input_shape = (self.batch_size, *self.nested_shape)
+        self.trainable_input_shape = (self.batch_size, self.num_pixels, self.num_channels)
 
         LOGGER.debug(f"created HealpixNestedHierarchicalLocalWindowTransformer with nside={nside} nside_down={nside_down} num_pixels={num_pixels}")
         LOGGER.debug(f" -- spins={spins}")
-        LOGGER.debug(f" -- scalar_channels={self.scalar_channels}")
-        LOGGER.debug(f" -- in_channels={self.in_channels}")
+        LOGGER.debug(f" -- num_input_maps={self.num_input_maps}")
+        LOGGER.debug(f" -- num_channels={self.num_channels}")
         LOGGER.debug(f" -- num_nested_levels={self.num_nested_levels}")
         LOGGER.debug(f" -- nested_shape={self.nested_shape}")
         
