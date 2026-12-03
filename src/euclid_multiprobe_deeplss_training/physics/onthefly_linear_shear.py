@@ -134,7 +134,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
                                      pixel_ids=self.indices_pixels,
                                      sigma=np.radians(sigma_arcmin/60),
                                      device=self.device)
-            LOGGER.info(f"small scale smoother for map {map_id} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
+            LOGGER.info(f"small scale smoother for map = {map_id} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
             LOGGER.info(f"smoother plan map {map_id}: \n" + smoother.plan.summary())
 
             return smoother
