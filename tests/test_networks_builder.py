@@ -110,7 +110,7 @@ def test_build_encoder_rejects_unknown_encoder() -> None:
 
     with pytest.raises(ValueError, match="not supported"):
         build_encoder(
-            "deepsphere_resnet",
+            "unsupported_encoder",
             num_input_maps=1,
             embed_dim=1,
             nside=8,

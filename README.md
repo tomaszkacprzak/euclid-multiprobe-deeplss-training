@@ -40,7 +40,7 @@ Nestconv checkout: install it in the same environment with
 
 ### Correlation geometry
 
-Generate a reusable Nestcorr schema-9 cache before training a `corrs_cnn` or
+Generate a reusable Nestcorr schema-9 cache before training a
 `corrs_transformer` encoder or running `calccorrs`. For `nside=512` (`L=9`):
 
 ```bash
