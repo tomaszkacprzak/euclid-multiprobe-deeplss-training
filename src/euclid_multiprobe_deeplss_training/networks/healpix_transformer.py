@@ -1,5 +1,5 @@
 from .nested_transfomer import NestedHierarchicalLocalWindowTransformer
-from .common import RunningMedMadScaler
+from .common import RunningAvgStdScaler
 import healpy as hp
 import numpy as np
 import torch
@@ -48,7 +48,7 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
 
         # nn modules
         self.transformer = NestedHierarchicalLocalWindowTransformer(num_nested_levels=self.num_nested_levels, in_channels=self.num_channels, **kwargs)
-        self.scaler = RunningMedMadScaler(num_channels=self.num_channels)
+        self.scaler = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True)
         self.nester = FlatToNested(nested_shape=self.nested_shape)
 
         self.embed_dim = self.transformer.embed_dim
