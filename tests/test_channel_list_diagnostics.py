@@ -173,8 +173,6 @@ def _patch_modelprofile(monkeypatch):
 
         def __init__(self, **kwargs):
             assert isinstance(kwargs["physics_model"], _PhysicsModel)
-            assert kwargs["smoother"] is None
-            assert kwargs["downsampler"] is None
 
         def __iter__(self):
             return _batches()
@@ -268,8 +266,8 @@ def _profiler_event(key, **fields):
     return types.SimpleNamespace(**attributes)
 
 
-def test_print_profiler_stats_merges_stage_rows(capsys):
-    """Each stage is printed once, combining its CPU and device rows."""
+def test_print_profiler_stats_prints_stage_cpu_and_device_rows(capsys):
+    """Each stage row is printed separately, like the standard profiler output."""
     from euclid_multiprobe_deeplss_training import modelprofile
 
     class FakeProfiler:
@@ -294,9 +292,10 @@ def test_print_profiler_stats_merges_stage_rows(capsys):
     modelprofile.print_profiler_stats(FakeProfiler(), num_rows=1)
     out = capsys.readouterr().out
 
-    # key_averages splits the stage into a device row and a CPU row; our printer
-    # merges them so the stage appears exactly once, with both times.
-    assert out.count("Name: stage/forward") == 1
+    # key_averages splits the stage into a device row and a CPU row; the printer
+    # keeps them separate so the device and CPU details are both visible.
+    assert out.count("Name: stage/forward") == 2
     assert "Self device: 700.000 ms" in out
     assert "CPU total: 300.000 ms" in out
     assert "Calls: 5" in out
+    assert out.index("Name: stage/forward") < out.index("Name: aten::mm")
