@@ -1,3 +1,7 @@
+"""Placeholder for the linear on-the-fly physics model."""
+
+from torch import nn
+
 # Copyright (C) 2026 FHNW, Institute for Data Science
 
 """
@@ -15,7 +19,9 @@ from torch.utils.data import DataLoader
 
 
 from euclid_multiprobe_deeplss_training.utils import logger
+from euclid_multiprobe_deeplss_training.utils.distances import smoothing_sigma
 from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
+from euclid_multiprobe_deeplss_training.physics.smoothers import load_smoother
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 warnings.filterwarnings("ignore", category=RuntimeWarning)
@@ -38,18 +44,31 @@ def galaxy_density_to_count(ng_bar, dg, bg):
     """
 
     # get mean number of galaxies per pixel
-    ng = (1 + bg * dg) * ng_bar
+    ng = torch.where(dg != 0, (1 + bg * dg) * ng_bar, 0)
     # remove negative values
     ng_clip = torch.clamp(ng, min=0, max=1e6)
     # adjust so that the total is conserved
-    ng_lambda = ng_clip * torch.sum(ng) / torch.sum(ng_clip)
+    ng_lambda = ng_clip * torch.sum(ng, axis=1, keepdim=True) / torch.sum(ng_clip, axis=1, keepdim=True)
     # draw Poisson noise
-    ng = torch.poisson(ng_lambda)
+    ng = torch.where(ng_lambda != 0, torch.poisson(ng_lambda), 0)
     return ng
 
 class OntheflyPhysicsModelLinearConvergence(nn.Module):
 
-    def __init__(self, conf, scalers=False, seed=424344, num_samples_prior=1_000_000, device=None, nside=None, shape_noise_std=0.3, randomize_astro_params=True, **kwargs):
+    def __init__(self, conf, 
+                 scalers=False,
+                 normalizations=False, 
+                 seed=424344, 
+                 num_samples_prior=1_000_000, 
+                 device=None, 
+                 nside=None, 
+                 shape_noise_std=0.3, 
+                 randomize_astro_params=True, 
+                 indices_pixels=None, 
+                 small_scale_selection=None, 
+                 large_scale_selection=None, 
+                 smoothers_dir=None,
+                 **kwargs):
 
         super().__init__()
 
@@ -57,30 +76,115 @@ class OntheflyPhysicsModelLinearConvergence(nn.Module):
         self.conf = conf
         self.seed = seed
         self.device = device
+        self.smoothers_dir = smoothers_dir
+
+        # basics and dimensions
         self.nside = nside
-        self.set_params()
-        self.onthefly_samples = self.get_onthefly_params(num_samples_prior)
         self.shape_noise_std = shape_noise_std
-        self.num_gal_wl = torch.from_numpy(np.array(self.conf["survey"]["WL"]["n_gal"])).to(self.device)
-        self.num_gal_gc = torch.from_numpy(np.array(self.conf["survey"]["GC"]["n_gal"])).to(self.device)
+        self.indices_pixels = indices_pixels
         self.pixel_area = hp.nside2pixarea(self.nside, degrees=True)
-        self.sample_uniform_lo = torch.tensor(0., device=self.device, dtype=torch.float32)
-        self.sample_uniform_hi = torch.tensor(2 * math.pi, device=self.device, dtype=torch.float32)
-        self.num_targets = len(self.params)
         self.num_maps = 18
         self.maps_spins = torch.from_numpy(np.array([0]*18)).to(self.device)
-        # self.param_names = ['Om', 's8', 'Ob', 'H0', 'ns', 'w0', 'bary_Mc', 'bary_nu', 'Aia', 'n_Aia', 'bg1', 'bg2', 'bg3', 'bg4', 'bg5', 'bg6', 'bsc1', 'bsc2', 'bsc3', 'bsc4', 'bsc5', 'bsc6']
-        self.scalers = scalers
+
+        # samples properties
+        self.num_gal_wl = torch.from_numpy(np.array(self.conf["survey"]["WL"]["n_gal"])).to(self.device)
+        self.num_gal_gc = torch.from_numpy(np.array(self.conf["survey"]["GC"]["n_gal"])).to(self.device)
+        self.z_med_wl = np.array(self.conf["survey"]["WL"]["z_med"])
+        self.z_med_gc = np.array(self.conf["survey"]["GC"]["z_med"])
+
+        # priors and sampling
+        self.set_params()
+        self.num_targets = len(self.params)
+        self.onthefly_samples = self.get_onthefly_params(num_samples_prior)
+        self.sample_uniform_lo = torch.tensor(0., device=self.device, dtype=torch.float32)
+        self.sample_uniform_hi = torch.tensor(2 * math.pi, device=self.device, dtype=torch.float32)
         self.randomize_astro_params = randomize_astro_params
+
+        # scalers and normalizations
+        self.normalizations = normalizations
+        self.scalers = scalers
         if self.scalers:
             self.set_scalers()
-        LOGGER.info(f"Created physics model Linear, num_maps={self.num_maps}, num_targets={self.num_targets}, apply_scalers={self.scalers}, shape_noise_std={self.shape_noise_std}")
-                
+
+        # scale selection
+        self.small_scale_selection = small_scale_selection
+        self.large_scale_selection = large_scale_selection
+        self.smoothing = self.small_scale_selection is not None or self.large_scale_selection is not None
+        if self.small_scale_selection is not None:
+            assert self.indices_pixels is not None, "indices_pixels must be provided for smoothing"
+            self.set_small_scale_smoothing_scales()
+        if self.large_scale_selection is not None:
+            assert self.indices_pixels is not None, "indices_pixels must be provided for smoothing"
+            self.set_large_scale_smoothing_scales()
+
+        LOGGER.info(f"created physics model Linear, num_maps={self.num_maps}, num_targets={self.num_targets}, apply_scalers={self.scalers}, shape_noise_std={self.shape_noise_std}")
+        LOGGER.debug(f"spins={self.maps_spins}")
+
+
+    def set_small_scale_smoothing_scales(self):
+
+        self.small_scale_smoothers = nn.ModuleList([None] * self.num_maps)
+
+        def get_smoother(fwhm_mpc, z_med, map_id):
+            
+            sigma_arcmin = smoothing_sigma(z_med, fwhm_mpc)
+            smoother = load_smoother(cache_dir=self.smoothers_dir,
+                                     name=f"small_scale_smoother_map{map_id:02d}",
+                                     nside=self.nside,
+                                     pixel_ids=self.indices_pixels,
+                                     sigma=np.radians(sigma_arcmin/60),
+                                     device=self.device)
+            LOGGER.info(f"small scale smoother for lensing shear map {map_id} fwhm_mpc = {fwhm_mpc} z_med = {z_med} sigma_arcmin = {sigma_arcmin}")
+            LOGGER.info(f"smoother plan map {map_id}: \n" + smoother.plan.summary())
+
+            return smoother
+
+        # six WL bins shear
+        fwhm_mpc = self.small_scale_selection['WL']
+        for i in range(6): 
+            j = i + 0
+            z_med = self.z_med_wl[i]
+            self.small_scale_smoothers[j] = get_smoother(fwhm_mpc, z_med, j)
+
+        # six WL bins source clustering
+        fwhm_mpc = self.small_scale_selection['GC']
+        for i in range(6): 
+            j = i + 6
+            z_med = self.z_med_wl[i]
+            self.small_scale_smoothers[j] = get_smoother(fwhm_mpc, z_med, j)
+
+
+        # six GC bins galaxy clustering
+        fwhm_mpc = self.small_scale_selection['GC']
+        for i in range(6): 
+            j = i + 12
+            z_med = self.z_med_gc[i]
+            self.small_scale_smoothers[j] = get_smoother(fwhm_mpc, z_med, j)
+
+
+    def set_large_scale_smoothing_scales(self):
+
+        self.large_scale_smoothers = [None] * self.num_maps
+
+        sigma_deg = self.large_scale_selection/2.355
+        weighted_smoothing = load_smoother(cache_dir=self.smoothers_dir,
+                                          name="large_scale_smoother",
+                                          nside=self.nside,
+                                          pixel_ids=self.indices_pixels,
+                                          sigma=np.radians(sigma_deg),
+                                          device=self.device)
+        
+        LOGGER.info("smoother plan large scales: \n" + weighted_smoothing.plan.summary())
+        # same smoother for all maps
+        for j in range(self.num_maps): 
+            self.large_scale_smoothers[j] = weighted_smoothing
+
 
     def set_scalers(self):
 
-        shift_channels = 0.
-        scale_channels = torch.tensor([1.]*6 + [1./100000.]*6 + [1./10000.]*6, device=self.device)
+        shift_maps = 0.
+        # scale shear up by 100x, and clustering down by 100x
+        scale_maps = torch.tensor([100.]*6 + [1./100.]*6 + [1./100.]*6, device=self.device)
 
         list_min = torch.tensor([self.priors[p][0] for p in self.params], device=self.device, dtype=torch.float32)
         list_max = torch.tensor([self.priors[p][1] for p in self.params], device=self.device, dtype=torch.float32)
@@ -89,8 +193,8 @@ class OntheflyPhysicsModelLinearConvergence(nn.Module):
 
         self.targets_shift = shift_targets.reshape(1, -1).to(self.device)
         self.targets_scale = scale_targets.reshape(1, -1).to(self.device)
-        self.channel_shift = shift_channels #.reshape(1, 1, -1).to(self.device)
-        self.channel_scale = scale_channels.to(self.device)
+        self.maps_shift = shift_maps #.reshape(1, 1, -1).to(self.device)
+        self.maps_scale = scale_maps.to(self.device)
 
     def set_params(self):
 
@@ -176,13 +280,10 @@ class OntheflyPhysicsModelLinearConvergence(nn.Module):
         # this was created in the postprocessing pipeline, check if we are using the right data
         assert hard_params.shape[1] == 8, f"Expected 8 parameters, got {hard_params.shape[1]}"
         assert maps.shape[2] == 6, f"Expected 6 redshift bins per map, got {maps.shape[2]}"
-        assert maps.shape[3] == 4, f"Expected 4 map types, got {maps.shape[3]}"
+        assert maps.shape[3] == 6, f"Expected 6 map types, got {maps.shape[3]}" # gg*2, ga*2, ds, dg
 
         # split into lensing, IA, and galaxy clustering maps
         kg, ia, ds, dg = maps.unbind(dim=-1)
-
-        #  we will use kg_tot and as lensing container
-        kg_tot = kg
 
         # get onthefly parameters
         onthefly_params = self.select_onthefly_parameters(hard_params.shape[0], id_cosmo)
@@ -203,7 +304,7 @@ class OntheflyPhysicsModelLinearConvergence(nn.Module):
         assert dg.shape[-1] == tomo_bg.shape[-1], "The number of bias parameters must match the number of tomographic bins"
         # convert density contrast to mean number counts
         ng = galaxy_density_to_count(ng_bar, dg, tomo_bg).to(torch.float32)
-        LOGGER.debug(f'drawn poisson galaxy clustering map ng={ng.shape} dtype={ng.dtype} min={ng.min():>10.3f} max={ng.max():>10.3f} mean={ng.mean():>10.3f}')
+        LOGGER.debug(f'drawn poisson galaxy clustering map ng={ng.shape} dtype={ng.dtype} min={ng.min():>10.3f} max={ng.max():>10.3f} mean={ng.mean():>10.3f} nnz={(ng!=0).sum()} size={ng.size}')
 
         #
         # Linear bias map for galaxy clustering (sources)
@@ -221,46 +322,63 @@ class OntheflyPhysicsModelLinearConvergence(nn.Module):
         #
         kg_noise_temp = torch.empty(kg.shape, dtype=torch.float32, device=self.device)
         nn.init.trunc_normal_(kg_noise_temp, mean=0.0, std=self.shape_noise_std/math.sqrt(2.), a=-1.0, b=1.0)
-        kg_noise_temp.div_(torch.sqrt(ns))
-        kg_noise_temp[ns==0] = 0
+        ns_sqrt = torch.sqrt(ns)
+        select = ns_sqrt==0
+        kg_noise_temp.div_(ns_sqrt)
+        kg_noise_temp[select] = 0
         kg.add_(kg_noise_temp)
         LOGGER.debug(f'created weak lensing map kg={kg.shape} dtype={kg.dtype} min={kg.min():>10.3f} max={kg.max():>10.3f} mean={kg.mean():>10.3f}')
         
 
         #
-        # Add linear intrinsic alignment to kappa
+        # Add linear intrinsic alignment to shear maps
         #
         ids_ia = [14, 15, 16, 17, 18, 19] # Aia1, Aia2, Aia3, Aia4, Aia5, Aia6
         tomo_Aia = targets[:, ids_ia].unsqueeze(1) # shape (batch_size, 1, num_bins)
         ia.mul_(tomo_Aia)
-        kg_tot.add_(ia)
+        kg.add_(ia)
                            
 
         # 
-        # Wrap up
+        # Create inputs maps
         # 
 
         # final report
-        LOGGER.debug(f'kg_tot.shape={kg_tot.shape}, kg_tot.dtype={kg_tot.dtype}')
+        LOGGER.debug(f'kg.shape={kg.shape}, kg.dtype={kg.dtype}')
         LOGGER.debug(f'ns.shape={ns.shape}, ns.dtype={ns.dtype}')
         LOGGER.debug(f'ng.shape={ng.shape}, ng.dtype={ng.dtype}')
 
-        # Stack probes as channels
+        # Stack probes as maps
         # inputs = torch.cat([kg_tot, ns, ng], dim=-1)
-        inputs = list(kg_tot.unbind(dim=-1) + ns.unbind(dim=-1) + ng.unbind(dim=-1))
+        inputs = list(kg.unbind(dim=-1) + ns.unbind(dim=-1) + ng.unbind(dim=-1))
 
         for i, inp in enumerate(inputs):
             LOGGER.debug(f'inputs[{i}].shape={inp.shape} dtype={inp.dtype}')
-        
 
-        return inputs, targets
+        # 
+        # Create weigths maps
+        # 
+
+        # initialize empty weights
+        weights = [None] * len(inputs)
+
+        # set lensing weights to source clustering pixel count
+        for j in range(6):
+            weights[j] = inputs[j+6]
+        for j in range(6, self.num_maps):
+            # dims = [1] * len(inputs[j].shape)
+            # weights[j] = np.ones(dims, dtype=np.float32) # only rank, will broadcast
+            weights[j] = torch.where(inputs[j] != 0, 1, 0)
+
+        return inputs, weights, targets
+
 
     def apply_scalers(self, inputs, targets):
 
-        # per channel scaler
+        # per map scaler
         for i, inp in enumerate(inputs):
-            # print(f'inputs[{i}].shape={inputs[i].shape} dtype={inputs[i].dtype} self.channel_scale.shape={self.channel_scale.shape}', f'self.channel_shift={self.channel_shift}')
-            inputs[i] = (inputs[i] + self.channel_shift) * self.channel_scale[i]
+            # print(f'inputs[{i}].shape={inputs[i].shape} dtype={inputs[i].dtype} self.maps_scale.shape={self.maps_scale.shape}', f'self.maps_shift={self.maps_shift}')
+            inputs[i] = (inputs[i] + self.maps_shift) * self.maps_scale[i]
 
         # vectorized targets scaler
         targets = (targets + self.targets_shift) * self.targets_scale
@@ -268,34 +386,68 @@ class OntheflyPhysicsModelLinearConvergence(nn.Module):
         return inputs, targets
 
 
+    def apply_smoothing(self, inputs, weights):
+
+        inputs_smoothed = [None] * self.num_maps
+
+        # difference of Gaussians - like bandpass
+        # weights are used just for smoothing, not for the final output
+
+        if self.small_scale_selection is not None:
+            for j in range(self.num_maps):
+                # print(f'{j} inputs shape={inputs[j].shape} dtype={inputs[j].dtype} weights shape={weights[j].shape} dtype={weights[j].dtype}')
+                m_small, w_small = self.small_scale_smoothers[j](inputs[j], weights[j])
+                inputs_smoothed[j] = m_small
+
+        if self.large_scale_selection is not None:
+            for j in range(self.num_maps):
+                m_large, w_large = self.large_scale_smoothers[j](inputs[j], weights[j])
+                inputs_smoothed[j] = inputs_smoothed[j] - m_large
+                # inputs_smoothed[j] = m_large
+
+        # # set the zero-weight pixel back to zero
+        for i in range(len(inputs_smoothed)):
+            inputs_smoothed[i] = torch.where(weights[i] == 0, 0, inputs_smoothed[i])
+       
+        return inputs_smoothed
+
+    def apply_normalizations(self, inputs, weights):
+       
+        # next 12 maps are clustering maps, convert to overdensity rho (not density contrast)
+        for i in range(6, 18):
+            
+            weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True) 
+            inputs[i] = inputs[i] / weighted_mean
+
+        return inputs
 
     
     def forward(self, example):
-        
-        inputs, targets = self.forward_physics(example)
+        """Return processed maps, their original statistical weights, and targets."""
+
+        inputs, weights, targets = self.forward_physics(example)
+
+        if self.smoothing:
+            inputs = self.apply_smoothing(inputs, weights)
+
+        if self.normalizations:
+            inputs = self.apply_normalizations(inputs, weights)
 
         if self.scalers:
             inputs, targets = self.apply_scalers(inputs, targets)
 
-        return inputs, targets
+        return inputs, weights, targets
 
-    def get_weight_maps(self, inputs):
 
-        weights = [None] * len(inputs)
-        for i, inp in enumerate(inputs):
-            weights[i] = torch.ones_like(inp, device=self.device, dtype=torch.float32)
 
-        # lensing maps weights are set to source clustering pixel count
-        for j in range(6):
-            weights[j] = inputs[j+6]
 
-        return weights
+# Code graveyard:
 
     # def unstack_batch_channels(self, inputs):
     #     """
     #     Unstack the channels of the input tensor into a list of maps.
     #     Inputs: 
-    #         inputs: tensor of shape (batch_size, num_pixels, num_channels)
+    #         inputs: tensor of shape (batch_size, num_pixels, num_maps)
     #     Outputs:
     #         maps: list of tensors, each tensor is of shape (batch_size, num_pixels).
     #     """
@@ -304,30 +456,3 @@ class OntheflyPhysicsModelLinearConvergence(nn.Module):
     #     channel_maps = inputs.unbind(dim=-1)
 
     #     return channel_maps
-
-    def preprocess_for_correlations(self, inputs):
-
-        # first 6 channels are shear maps, subtract the mean
-        # shear_maps = inputs[..., :6]
-        # select = shear_maps != 0
-        # shear_maps_mean = shear_maps[select].mean(dim=-1)
-        # shear_maps = shear_maps - shear_maps_mean
-
-        # source_maps = inputs[..., 6:18]
-        # select = source_maps != 0
-        # source_maps_mean = source_maps[select].mean(dim=-1)
-        # source_maps = source_maps / source_maps_mean - 1
-
-
-        # first 6 channels are shear maps, subtract the mean
-        for i in range(6):
-            select = inputs[i] != 0
-            inputs[i] = inputs[i] - inputs[i][select].mean(dim=-1, keepdim=True)
-        
-        # next 12 channels are clustering maps, convert to overdensity rho (not density contrast)
-        for i in range(6, 18):
-            select = inputs[i] != 0
-            inputs[i] = inputs[i] / inputs[i][select].mean(dim=-1, keepdim=True)
-
-        return inputs
-        
