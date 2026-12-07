@@ -18,6 +18,11 @@ def parameter_names_from_physics_model(physics_model: Any) -> list[str]:
     return [str(name) for name in physics_model.params]
 
 
+def _residual_std_title(residuals: np.ndarray) -> str:
+    """Return a panel title stating the residual standard deviation in 1.3e format."""
+    return f"std(residual) = {np.std(residuals):.3e}"
+
+
 def plot_targets_vs_predictions(
     targets: np.ndarray,
     predictions: np.ndarray,
@@ -57,6 +62,7 @@ def plot_targets_vs_predictions(
 
         # ax.pcolormesh(bins_x_centers, bins_y_centers, h.T, cmap="turbo", vmin=1)
         name = names[i] if i < len(names) else f"Target {i}"
+        ax.set_title(_residual_std_title(x - y))
         ax.set_xlabel(f"Target: {name}")
         ax.set_ylabel(f"Prediction: {name}")
         ax.plot([x.min(), x.max()], [x.min(), x.max()], "r--", lw=1)
@@ -110,6 +116,7 @@ def plot_prediction_differences(
         ax.hist(diff, bins=100, range=(lo, hi))
 
         name = names[i] if i < len(names) else f"Target {i}"
+        ax.set_title(_residual_std_title(diff))
         ax.set_xlabel(f"Difference: {name}")
         ax.set_ylabel("Count")
 

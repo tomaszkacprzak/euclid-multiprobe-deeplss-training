@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import re
+
 import pytest
 
 np = pytest.importorskip("numpy")
+
+_RESIDUAL_STD_TITLE = re.compile(r"^std\(residual\) = -?\d\.\d{3}e[+-]\d{2}$")
 
 
 def test_parameter_names_from_physics_model_uses_all_params() -> None:
@@ -32,6 +36,8 @@ def test_plot_targets_vs_predictions_labels_panels() -> None:
     assert fig.axes[0].get_ylabel() == "Prediction: omega_m"
     assert fig.axes[1].get_xlabel() == "Target: sigma8"
     assert fig.axes[1].get_ylabel() == "Prediction: sigma8"
+    assert _RESIDUAL_STD_TITLE.match(fig.axes[0].get_title())
+    assert _RESIDUAL_STD_TITLE.match(fig.axes[1].get_title())
     plt.close(fig)
 
 
@@ -53,6 +59,8 @@ def test_plot_prediction_differences_labels_panels() -> None:
     assert fig.axes[0].get_ylabel() == "Count"
     assert fig.axes[1].get_xlabel() == "Difference: sigma8"
     assert fig.axes[1].get_ylabel() == "Count"
+    assert _RESIDUAL_STD_TITLE.match(fig.axes[0].get_title())
+    assert _RESIDUAL_STD_TITLE.match(fig.axes[1].get_title())
     # Each populated panel holds a histogram.
     assert len(fig.axes[0].patches) > 0
     assert len(fig.axes[1].patches) > 0
