@@ -29,6 +29,7 @@ def training_harness(monkeypatch, tmp_path):
     class Physics(nn.Module):
         num_maps = 1
         num_targets = 1
+        params = ["target_a"]
         maps_spins = torch.tensor([2])
 
         def __init__(self, _config, **_kwargs):
@@ -157,6 +158,23 @@ def training_harness(monkeypatch, tmp_path):
 
 def _loss_logs(run):
     return [(data["Train/loss"], step) for data, step in run.logs if "Train/loss" in data]
+
+
+def test_logs_per_parameter_residual_std_at_validation(training_harness):
+    records, config = training_harness
+    # Without a checkpoint dir no prediction files (and thus no plots) are written,
+    # so this focuses on the numerical validation logging.
+    config["training"].update(validation_every_steps=20, max_steps=45, checkpoint_dir=None)
+    training_multi.train(config, device="cpu")
+
+    assert records.runs
+    for run in records.runs:
+        validation_logs = [data for data, _step in run.logs if "Validation/loss" in data]
+        assert validation_logs
+        for data in validation_logs:
+            residual_keys = [key for key in data if key.startswith("Validation/residual_std_")]
+            assert residual_keys == ["Validation/residual_std_target_a"]
+            assert isinstance(data["Validation/residual_std_target_a"], float)
 
 
 def test_reports_one_vector_of_window_means_every_ten_steps(training_harness):
@@ -295,7 +313,12 @@ def test_mse_evaluation_encodes_once_and_preserves_metrics_and_predictions(tmp_p
 
     assert encoder.calls == 2
     expected_loss = sum(float(F.mse_loss(prediction, batch[2])) for prediction, batch in zip(expected_predictions, batches, strict=True)) / 2
-    assert metrics["mse"] == pytest.approx({"loss": expected_loss, "prediction_loss": expected_loss})
+    expected_residuals = torch.cat(
+        [batch[2] - prediction for prediction, batch in zip(expected_predictions, batches, strict=True)]
+    ).to(torch.float64)
+    assert metrics["mse"]["loss"] == pytest.approx(expected_loss)
+    assert metrics["mse"]["prediction_loss"] == pytest.approx(expected_loss)
+    assert metrics["mse"]["residual_std"] == pytest.approx(expected_residuals.std(dim=0, unbiased=False).tolist())
     with h5py.File(output) as saved:
         torch.testing.assert_close(torch.from_numpy(saved["predictions"][:]), torch.cat(expected_predictions))
         torch.testing.assert_close(torch.from_numpy(saved["targets"][:]), torch.cat([batch[2] for batch in batches]))
@@ -321,11 +344,13 @@ def test_non_mse_evaluation_preserves_custom_loss_and_fresh_input_containers():
         {"custom": CustomLoss()}, [([original], [torch.ones_like(original)], targets, torch.zeros(2))], "cpu",
     )
 
+    expected_residuals = (targets - original.mean(dim=1, keepdim=True)).to(torch.float64)
     assert calls == ["loss", "predict"]
-    assert metrics["custom"] == pytest.approx({
-        "loss": 7.25,
-        "prediction_loss": float(F.mse_loss(original.mean(dim=1, keepdim=True), targets)),
-    })
+    assert metrics["custom"]["loss"] == pytest.approx(7.25)
+    assert metrics["custom"]["prediction_loss"] == pytest.approx(
+        float(F.mse_loss(original.mean(dim=1, keepdim=True), targets))
+    )
+    assert metrics["custom"]["residual_std"] == pytest.approx(expected_residuals.std(dim=0, unbiased=False).tolist())
 
 
 def test_mse_subclasses_keep_their_overridden_loss():

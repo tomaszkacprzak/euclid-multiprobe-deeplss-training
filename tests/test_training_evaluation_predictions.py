@@ -60,11 +60,14 @@ def test_evaluate_writes_targets_and_predictions_hdf5(tmp_path, channel_list) ->
     output_path = tmp_path / "eval" / "evaluation-step-0001.h5"
     metrics = evaluate(model, loader(), "cpu", num_examples=3, predictions_path=output_path)
 
-    assert metrics == {"loss": pytest.approx(0.25), "prediction_loss": pytest.approx(0.25)}
+    assert metrics["loss"] == pytest.approx(0.25)
+    assert metrics["prediction_loss"] == pytest.approx(0.25)
     with h5py.File(output_path, "r") as handle:
         assert set(handle.keys()) == {"targets", "predictions"}
         torch.testing.assert_close(torch.from_numpy(handle["targets"][:]), torch.tensor([[1.5, 2.5], [3.5, 4.5], [5.5, 6.5]]))
         torch.testing.assert_close(torch.from_numpy(handle["predictions"][:]), torch.tensor([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]]))
+        residuals = torch.from_numpy(handle["targets"][:] - handle["predictions"][:]).to(torch.float64)
+        assert metrics["residual_std"] == pytest.approx(residuals.std(dim=0, unbiased=False).tolist())
     if channel_list:
         # Both passes must leave the loader's original channel list untouched.
         torch.testing.assert_close(batches[0][0][0], torch.tensor([[0.0] * 3, [2.0] * 3]))
@@ -88,7 +91,10 @@ def test_evaluate_returns_standard_mse_alongside_configured_loss() -> None:
 
     dataloader = [(torch.tensor([[1.0], [3.0]]), torch.tensor([[7.0], [11.0]]), torch.tensor([[2.0], [5.0]]), torch.tensor([0, 1]))]
     metrics = evaluate(AbsoluteErrorModel(), dataloader, "cpu")
-    assert metrics == {"loss": pytest.approx(1.5), "prediction_loss": pytest.approx(2.5)}
+    assert metrics["loss"] == pytest.approx(1.5)
+    assert metrics["prediction_loss"] == pytest.approx(2.5)
+    # Residuals are [1, 2], so the population standard deviation is 0.5.
+    assert metrics["residual_std"] == pytest.approx([0.5])
 
 
 def test_evaluate_empty_loader_does_not_write_predictions(tmp_path) -> None:
@@ -101,5 +107,7 @@ def test_evaluate_accepts_positional_predictions_path(tmp_path) -> None:
     values = torch.ones(1, 2)
     path = tmp_path / "predictions.h5"
     metrics = evaluate(_identity_model(), [(values, torch.full_like(values, 3), values, torch.tensor([0]))], "cpu", path)
-    assert metrics == {"loss": 0.0, "prediction_loss": 0.0}
+    assert metrics["loss"] == 0.0
+    assert metrics["prediction_loss"] == 0.0
+    assert metrics["residual_std"] == pytest.approx([0.0, 0.0])
     assert path.exists()

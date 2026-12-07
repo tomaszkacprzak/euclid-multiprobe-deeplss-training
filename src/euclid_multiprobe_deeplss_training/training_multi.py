@@ -195,8 +195,12 @@ def evaluate(
     device: torch.device | str,
     num_examples: int = 10000,
     predictions_paths: Mapping[str, str | Path | None] | None = None,
-) -> dict[str, dict[str, float] | None]:
-    """Evaluate all models on the same physics realizations in one stream pass."""
+) -> dict[str, dict[str, Any] | None]:
+    """Evaluate all models on the same physics realizations in one stream pass.
+
+    Each model's metrics include ``residual_std``, one standard deviation of the
+    target-minus-prediction residuals per target parameter.
+    """
     models = {name: single._unwrap_parallel_module(model) for name, model in models.items()}
     if not models:
         return {}
@@ -245,6 +249,7 @@ def evaluate(
         metrics[name] = {
             "loss": sum(losses[name]) / len(losses[name]),
             "prediction_loss": sum(prediction_losses[name]) / len(prediction_losses[name]),
+            "residual_std": single._residual_standard_deviations(target_batches, prediction_batches[name]),
         }
     return metrics
 
@@ -333,12 +338,17 @@ def _validate_models(states, loader_validation, loader_training, physics_model, 
         state.validation_losses.append(model_metrics["loss"])
         if state.run is None:
             continue
-        state.run.log({
+        validation_log: dict[str, Any] = {
             "Validation/loss": model_metrics["loss"],
             "Validation/prediction_loss": model_metrics["prediction_loss"],
             "step": step,
             "learning_rate": state.optimizer.param_groups[0]["lr"],
-        }, step=step)
+        }
+        for parameter_name, residual_std in zip(
+            single.parameter_names_from_physics_model(physics_model), model_metrics["residual_std"], strict=True,
+        ):
+            validation_log[f"Validation/residual_std_{parameter_name}"] = residual_std
+        state.run.log(validation_log, step=step)
         plots = {}
         for key, path, plotter in (
             ("Plots/targets_vs_predictions", validation_paths[name], single.plot_evaluation_file),

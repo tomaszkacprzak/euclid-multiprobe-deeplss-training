@@ -24,6 +24,7 @@ def training_harness(monkeypatch):
     class Physics(nn.Module):
         num_maps = 1
         num_targets = 1
+        params = ["target_a"]
         maps_spins = torch.tensor([2])
 
         def __init__(self, _config, **_kwargs):
@@ -166,6 +167,19 @@ def test_reports_window_mean_loss_at_the_logging_cadence(training_harness):
     assert [step for _value, step in logged] == report_steps
     assert [value for value, _step in logged] == pytest.approx(expected, rel=1e-5)
     assert run.finished
+
+
+def test_logs_per_parameter_residual_std_at_validation(training_harness):
+    records, config = training_harness
+    config["training"].update(validation_every_steps=20, max_steps=45)
+    training.train(config, device="cpu")
+
+    validation_logs = [data for data, _step in records.logs if "Validation/loss" in data]
+    assert validation_logs
+    for data in validation_logs:
+        residual_keys = [key for key in data if key.startswith("Validation/residual_std_")]
+        assert residual_keys == ["Validation/residual_std_target_a"]
+        assert isinstance(data["Validation/residual_std_target_a"], float)
 
 
 def test_samples_diagnostics_at_the_configured_cadence(training_harness):

@@ -140,13 +140,14 @@ def evaluate(
     device: torch.device | str,
     num_examples: int | str | Path = 10000,
     predictions_path: str | Path | None = None,
-) -> float | dict[str, float] | None:
+) -> dict[str, Any] | None:
     """Evaluate one full validation stream pass and optionally save targets/predictions.
 
     The primary ``loss`` metric is computed by the model so it matches
     training. ``prediction_loss`` is always computed with standard mean
     squared error for consistent validation monitoring, regardless of the
-    configured training loss.
+    configured training loss. ``residual_std`` holds one standard deviation of
+    the target-minus-prediction residuals per target parameter.
     """
     if isinstance(num_examples, str | Path):
         predictions_path = num_examples
@@ -193,9 +194,39 @@ def evaluate(
     metrics = {
         "loss": sum(losses) / len(losses),
         "prediction_loss": sum(prediction_losses) / len(prediction_losses),
+        "residual_std": _residual_standard_deviations(target_batches, prediction_batches),
     }
 
     return metrics
+
+
+def _residual_standard_deviations(
+    target_batches: list[torch.Tensor],
+    prediction_batches: list[torch.Tensor],
+) -> list[float]:
+    """Return the per-parameter standard deviation of target-minus-prediction residuals.
+
+    The returned list has one entry per target parameter, so it can be logged
+    as a separate validation line for each parameter.
+    """
+    targets = torch.cat(target_batches, dim=0).detach().cpu()
+    predictions = torch.cat(prediction_batches, dim=0).detach().cpu()
+    if targets.shape != predictions.shape:
+        raise ValueError(
+            f"Targets and predictions must have the same shape, got {targets.shape} and {predictions.shape}."
+        )
+
+    if targets.ndim == 1:
+        targets = targets.unsqueeze(-1)
+        predictions = predictions.unsqueeze(-1)
+    else:
+        targets = targets.reshape(-1, targets.shape[-1])
+        predictions = predictions.reshape(-1, predictions.shape[-1])
+
+    # Match the population standard deviation used in the difference plots.
+    residuals = (targets - predictions).to(torch.float64)
+    standard_deviations = residuals.std(dim=0, unbiased=False)
+    return [float(value) for value in standard_deviations]
 
 
 def _print_evaluation_statistics(
@@ -954,19 +985,24 @@ def train(
                                 predictions_path=training_predictions_path,
                             )
 
+                            parameter_names = parameter_names_from_physics_model(physics_model)
                             validation_log: dict[str, Any] = {
                                 "Validation/loss": validation_loss,
                                 "Validation/prediction_loss": validation_metrics["prediction_loss"],
                                 "step": step,
                                 "learning_rate": optimizer.param_groups[0]["lr"],
                             }
+                            for parameter_name, residual_std in zip(
+                                parameter_names, validation_metrics["residual_std"], strict=True,
+                            ):
+                                validation_log[f"Validation/residual_std_{parameter_name}"] = residual_std
                             wandb.log(validation_log, step=step)
 
                             plots_log = {}
                             if validation_predictions_path is not None and validation_predictions_path.exists():
                                 fig = plot_evaluation_file(
                                     validation_predictions_path,
-                                    parameter_names_from_physics_model(physics_model),
+                                    parameter_names,
                                 )
                                 plots_log["Plots/targets_vs_predictions"] = wandb.Image(fig)
                                 import matplotlib.pyplot as plt
@@ -974,7 +1010,7 @@ def train(
 
                                 fig = plot_difference_file(
                                     validation_predictions_path,
-                                    parameter_names_from_physics_model(physics_model),
+                                    parameter_names,
                                 )
                                 plots_log["Plots/prediction_differences"] = wandb.Image(fig)
                                 plt.close(fig)
@@ -982,7 +1018,7 @@ def train(
                             if training_predictions_path is not None and training_predictions_path.exists():
                                 fig = plot_evaluation_file(
                                     training_predictions_path,
-                                    parameter_names_from_physics_model(physics_model),
+                                    parameter_names,
                                 )
                                 plots_log["Plots/targets_vs_predictions_training"] = wandb.Image(fig)
                                 import matplotlib.pyplot as plt
@@ -990,7 +1026,7 @@ def train(
 
                                 fig = plot_difference_file(
                                     training_predictions_path,
-                                    parameter_names_from_physics_model(physics_model),
+                                    parameter_names,
                                 )
                                 plots_log["Plots/prediction_differences_training"] = wandb.Image(fig)
                                 plt.close(fig)
