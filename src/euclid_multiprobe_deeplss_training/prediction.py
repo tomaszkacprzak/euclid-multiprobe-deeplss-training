@@ -95,6 +95,7 @@ def predict(
 
     label_batches: list[torch.Tensor] = []
     prediction_batches: list[torch.Tensor] = []
+    embedding_batches: list[torch.Tensor] = []
     inds_batches: list[torch.Tensor] = []
     j = 0
     i = 0
@@ -104,16 +105,18 @@ def predict(
             inputs, weights, labels, inds = batch
             inputs = move_to_device(inputs, device)
             weights = move_to_device(weights, device)
-            predictions = model.predict(inputs, weights)
+            predictions, embeddings = model.predict_with_embeddings(inputs, weights)
             label_batches.append(labels.detach().cpu())
             inds_batches.append(inds.detach().cpu())
             prediction_batches.append(predictions.detach().cpu())
+            embedding_batches.append(embeddings.detach().cpu())
             LOGGER.debug(
-                "Batch %5d: input maps shape: %s, labels shape: %s, predictions shape: %s, indices shape: %s",
+                "Batch %5d: input maps shape: %s, labels shape: %s, predictions shape: %s, embeddings shape: %s, indices shape: %s",
                 j,
                 [tuple(channel.shape) for channel in iter_tensors(inputs)],
                 labels.shape,
                 predictions.shape,
+                embeddings.shape,
                 inds.shape,
             )
             j += 1
@@ -129,11 +132,14 @@ def predict(
         raise ValueError("The validation set did not produce any examples.")
     labels = torch.cat(label_batches).numpy()
     predictions = torch.cat(prediction_batches).numpy()
+    embeddings = torch.cat(embedding_batches).numpy()
     inds = torch.cat(inds_batches).numpy()
     if labels.shape != predictions.shape:
         raise ValueError(f"Labels and predictions have different shapes: {labels.shape} and {predictions.shape}.")
     if len(inds) != len(labels):
         raise ValueError(f"Indices and labels have different lengths: {len(inds)} and {len(labels)}.")
+    if len(embeddings) != len(labels):
+        raise ValueError(f"Embeddings and labels have different lengths: {len(embeddings)} and {len(labels)}.")
     import h5py
 
     output_path = Path(output_file)
@@ -141,11 +147,12 @@ def predict(
     with h5py.File(output_path, "w") as handle:
         handle.create_dataset("labels", data=labels)
         handle.create_dataset("predictions", data=predictions)
+        handle.create_dataset("embeddings", data=embeddings)
         handle.create_dataset("indices", data=inds)
         handle.attrs['physics_model'] = config.training['physics_model']
         handle.attrs['parameter_names'] = physics_model.params
 
-    LOGGER.info("Wrote %d validation predictions to %s", len(labels), output_path)
+    LOGGER.info("Wrote %d validation predictions and embeddings to %s", len(labels), output_path)
     return output_path
 
 

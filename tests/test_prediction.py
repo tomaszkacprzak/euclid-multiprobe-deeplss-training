@@ -41,7 +41,7 @@ def test_predict_builds_models_with_training_physics_configuration(monkeypatch, 
                 yield inputs, weights, torch.ones(len(ids), 1), torch.tensor(ids)
 
     class FakePredictionModel(nn.Module):
-        def predict(self, inputs, weights):
+        def predict_with_embeddings(self, inputs, weights):
             assert not self.training
             assert not torch.is_grad_enabled()
             if channel_list:
@@ -56,7 +56,9 @@ def test_predict_builds_models_with_training_physics_configuration(monkeypatch, 
             else:
                 torch.testing.assert_close(weights, torch.arange(6).float().reshape(1, 3, 2).expand_as(inputs))
             assert inputs.device.type == "cpu"
-            return torch.ones(inputs.shape[0], 1, device=inputs.device)
+            predictions = torch.ones(inputs.shape[0], 1, device=inputs.device)
+            embeddings = torch.full((inputs.shape[0], 2), 3.0, device=inputs.device)
+            return predictions, embeddings
 
     encoder = nn.Identity()
 
@@ -96,6 +98,7 @@ def test_predict_builds_models_with_training_physics_configuration(monkeypatch, 
     with h5py.File(output, "r") as handle:
         assert handle["indices"][:].tolist() == expected_ids
         assert handle["predictions"][:].tolist() == [[1.0]] * len(expected_ids)
+        assert handle["embeddings"][:].tolist() == [[3.0, 3.0]] * len(expected_ids)
         assert handle["labels"][:].tolist() == [[1.0]] * len(expected_ids)
         assert handle.attrs["parameter_names"].tolist() == ["omega_m"]
 

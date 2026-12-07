@@ -31,7 +31,16 @@ class MSEModel(nn.Module):
 
     @torch.no_grad()
     def predict(self, inputs, weights) -> torch.Tensor:
-        
+        predictions, _ = self.predict_with_embeddings(inputs, weights)
+        return predictions
+
+    @torch.no_grad()
+    def predict_with_embeddings(self, inputs, weights) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return predictions together with the raw encoder embeddings.
+
+        The embeddings are the encoder outputs before they are passed to the
+        loss head, i.e. the features on which the regression head operates.
+        """
         embeddings = self.encoder(inputs, weights)
         predictions = self.loss.predict(embeddings)
-        return predictions
+        return predictions, embeddings
