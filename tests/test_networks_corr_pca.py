@@ -7,7 +7,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("healpy")
 pytest.importorskip("incremental_pca_torch")
 
-from euclid_multiprobe_deeplss_training.networks.corr_pca import (  # noqa: E402
+from euclid_multiprobe_deeplss_training.networks.corrs_pca import (  # noqa: E402
     CorrPCA,
     RunningIncrementalPCA,
 )

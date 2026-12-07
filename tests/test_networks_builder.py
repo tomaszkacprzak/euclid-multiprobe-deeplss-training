@@ -59,7 +59,7 @@ def test_build_encoder_supports_corr_pca(monkeypatch) -> None:
 
     captured = {}
     fake_module = types.ModuleType(
-        "euclid_multiprobe_deeplss_training.networks.corr_pca"
+        "euclid_multiprobe_deeplss_training.networks.corrs_pca"
     )
 
     class FakeCorrPCA:

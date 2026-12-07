@@ -71,7 +71,7 @@ def build_encoder(encoder_name: str,
 
     elif encoder_name == "corr_pca":
 
-        from .corr_pca import CorrPCA
+        from .corrs_pca import CorrPCA
         constructor_args = {
             "batch_size": batch_size,
             "indices": indices,
