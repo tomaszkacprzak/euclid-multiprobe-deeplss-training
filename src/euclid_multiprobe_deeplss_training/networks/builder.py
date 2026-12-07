@@ -69,6 +69,25 @@ def build_encoder(encoder_name: str,
             model = ShiftedWindowTransformerCorrNetwork(**constructor_args)
 
 
+    elif encoder_name == "corr_pca":
+
+        from .corr_pca import CorrPCA
+        constructor_args = {
+            "batch_size": batch_size,
+            "indices": indices,
+            "nside": nside,
+            "nside_down": nside_down,
+            "num_channels": num_input_maps,
+            "spins": physics_model.maps_spins,
+            "embed_dim": embed_dim,
+            "device": device,
+        }
+        constructor_args.update(encoder_args or {})
+
+        with prints_to_log("corr_pca"):
+            model = CorrPCA(**constructor_args)
+
+
     else:
 
         raise ValueError(f"Encoder {encoder_name} not supported")
