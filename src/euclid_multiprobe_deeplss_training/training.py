@@ -21,7 +21,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.nn.utils import clip_grad_norm_
 from torch.utils.data import DataLoader
 
-from .plots import parameter_names_from_physics_model, plot_evaluation_file
+from .plots import parameter_names_from_physics_model, plot_difference_file, plot_evaluation_file
 from .utils.config import Config, ConfigPaths, config_paths, load_config, load_pixel_file
 from .utils.logger import get_logger
 
@@ -972,6 +972,13 @@ def train(
                                 import matplotlib.pyplot as plt
                                 plt.close(fig)
 
+                                fig = plot_difference_file(
+                                    validation_predictions_path,
+                                    parameter_names_from_physics_model(physics_model),
+                                )
+                                plots_log["Plots/prediction_differences"] = wandb.Image(fig)
+                                plt.close(fig)
+
                             if training_predictions_path is not None and training_predictions_path.exists():
                                 fig = plot_evaluation_file(
                                     training_predictions_path,
@@ -979,6 +986,13 @@ def train(
                                 )
                                 plots_log["Plots/targets_vs_predictions_training"] = wandb.Image(fig)
                                 import matplotlib.pyplot as plt
+                                plt.close(fig)
+
+                                fig = plot_difference_file(
+                                    training_predictions_path,
+                                    parameter_names_from_physics_model(physics_model),
+                                )
+                                plots_log["Plots/prediction_differences_training"] = wandb.Image(fig)
                                 plt.close(fig)
 
                             if plots_log:

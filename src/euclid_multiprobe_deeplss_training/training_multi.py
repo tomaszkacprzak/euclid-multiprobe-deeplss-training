@@ -340,14 +340,16 @@ def _validate_models(states, loader_validation, loader_training, physics_model, 
             "learning_rate": state.optimizer.param_groups[0]["lr"],
         }, step=step)
         plots = {}
-        for key, path in (
-            ("Plots/targets_vs_predictions", validation_paths[name]),
-            ("Plots/targets_vs_predictions_training", training_paths[name]),
+        for key, path, plotter in (
+            ("Plots/targets_vs_predictions", validation_paths[name], single.plot_evaluation_file),
+            ("Plots/targets_vs_predictions_training", training_paths[name], single.plot_evaluation_file),
+            ("Plots/prediction_differences", validation_paths[name], single.plot_difference_file),
+            ("Plots/prediction_differences_training", training_paths[name], single.plot_difference_file),
         ):
             if path is not None and path.exists():
                 import matplotlib.pyplot as plt
 
-                figure = single.plot_evaluation_file(path, single.parameter_names_from_physics_model(physics_model))
+                figure = plotter(path, single.parameter_names_from_physics_model(physics_model))
                 try:
                     plots[key] = wandb.Image(figure)
                 finally:

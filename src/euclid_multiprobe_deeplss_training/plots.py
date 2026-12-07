@@ -72,11 +72,72 @@ def plot_targets_vs_predictions(
     return fig
 
 
-def plot_evaluation_file(path: str | Path, parameter_names: Sequence[str] | None = None):
-    """Create a targets-vs-predictions figure from an evaluation HDF5 file."""
+def plot_prediction_differences(
+    targets: np.ndarray,
+    predictions: np.ndarray,
+    parameter_names: Sequence[str] | None = None,
+):
+    """Create a square-grid 1D histogram figure of target-minus-prediction differences.
+
+    Each panel shows the distribution of ``targets - predictions`` for one
+    parameter, using 100 bins spanning the 5th to 95th percentile of the
+    differences. The subplot array mirrors :func:`plot_targets_vs_predictions`.
+    """
+    if targets.shape != predictions.shape:
+        raise ValueError(f"targets and predictions must have the same shape, got {targets.shape} and {predictions.shape}.")
+    if targets.ndim != 2:
+        raise ValueError(f"targets and predictions must be 2D arrays, got {targets.ndim} dimensions.")
+
+    import matplotlib.pyplot as plt
+
+    names = list(parameter_names or [])
+    num_targets = targets.shape[1]
+    ncols = math.ceil(np.sqrt(num_targets))
+    nrows = math.ceil(num_targets / ncols)
+
+    fig, axes = plt.subplots(nrows, ncols, figsize=(5 * ncols, 4 * nrows))
+    axes = np.array(axes).reshape((nrows, ncols))
+
+    for i in range(num_targets):
+        row, col = divmod(i, ncols)
+        ax = axes[row, col]
+        diff = targets[:, i] - predictions[:, i]
+        lo, hi = np.percentile(diff, [5, 95])
+        if np.isclose(lo, hi):
+            # Expand a degenerate range so the 100 bins stay finite-sized.
+            center = 0.5 * (lo + hi)
+            lo, hi = center - 0.5, center + 0.5
+        ax.hist(diff, bins=100, range=(lo, hi))
+
+        name = names[i] if i < len(names) else f"Target {i}"
+        ax.set_xlabel(f"Difference: {name}")
+        ax.set_ylabel("Count")
+
+    for i in range(num_targets, nrows * ncols):
+        row, col = divmod(i, ncols)
+        axes[row, col].axis("off")
+
+    fig.tight_layout()
+    return fig
+
+
+def _load_evaluation_arrays(path: str | Path) -> tuple[np.ndarray, np.ndarray]:
+    """Load ``targets`` and ``predictions`` arrays from an evaluation HDF5 file."""
     import h5py
 
     with h5py.File(path, "r") as handle:
         targets = handle["targets"][:]
         predictions = handle["predictions"][:]
+    return targets, predictions
+
+
+def plot_evaluation_file(path: str | Path, parameter_names: Sequence[str] | None = None):
+    """Create a targets-vs-predictions figure from an evaluation HDF5 file."""
+    targets, predictions = _load_evaluation_arrays(path)
     return plot_targets_vs_predictions(targets, predictions, parameter_names)
+
+
+def plot_difference_file(path: str | Path, parameter_names: Sequence[str] | None = None):
+    """Create a target-minus-prediction difference figure from an evaluation HDF5 file."""
+    targets, predictions = _load_evaluation_arrays(path)
+    return plot_prediction_differences(targets, predictions, parameter_names)
