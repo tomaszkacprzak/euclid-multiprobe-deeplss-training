@@ -48,7 +48,7 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
 
         # nn modules
         self.transformer = NestedHierarchicalLocalWindowTransformer(num_nested_levels=self.num_nested_levels, in_channels=self.num_channels, **kwargs)
-        self.scaler = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True)
+        self.scaler = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True, name="scaler_healpix_transformer")
         self.nester = FlatToNested(nested_shape=self.nested_shape)
 
         self.embed_dim = self.transformer.embed_dim

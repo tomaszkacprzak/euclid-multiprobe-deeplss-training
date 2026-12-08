@@ -19,6 +19,10 @@ import torch
 from torch import nn, Tensor
 
 
+
+from euclid_multiprobe_deeplss_training.utils import logger
+LOGGER = logger.get_logger(__file__)
+
 class RunningAvgStdScaler(nn.Module):
     r"""Per-channel shift/scale using a running average and std.
 
@@ -44,6 +48,7 @@ class RunningAvgStdScaler(nn.Module):
         eps: float = 1e-6,
         per_sample: bool = False,
         window: Optional[int] = None,
+        name: str = "RunningAvgStdScaler",
     ) -> None:
         super().__init__()
 
@@ -58,6 +63,7 @@ class RunningAvgStdScaler(nn.Module):
         self.eps = float(eps)
         self.per_sample = bool(per_sample)
         self.window = window
+        self.name = name
 
         # Identity before the first training batch: avg = 0, std = 1.
         self.register_buffer("running_avg", torch.zeros(num_channels))
@@ -156,6 +162,9 @@ class RunningAvgStdScaler(nn.Module):
         avg = self.running_avg.to(dtype=work.dtype)                      # (C,)
         std = self.running_std.to(dtype=work.dtype)                      # (C,)
         scale = std.clamp_min(self.eps)
+
+        LOGGER.debug(f"RunningAvgStdScaler {self.name} len(avg)={len(avg)} scale={avg}")
+        LOGGER.debug(f"RunningAvgStdScaler {self.name} len(scale)={len(scale)} scale={scale}")
 
         return ((work - avg) / scale).to(dtype=x.dtype)
 

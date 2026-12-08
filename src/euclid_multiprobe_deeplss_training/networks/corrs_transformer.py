@@ -539,6 +539,7 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         attention_dropout: float = 0.0,
         scaler: str = "none", # "none", "asinh"
         weighted_correlations: bool = True,
+        verbosity: int = 0,
     ) -> None:
         super().__init__()
 
@@ -596,7 +597,7 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
 
 
         # scaler
-        self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True)
+        self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True, name="scaler_corrs_transformer")
 
         # flattener
         self.flattener = FlattenChannels()
@@ -624,11 +625,11 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         self.trainable_input_shape = (self.batch_size, self.num_corrs, self.num_channel_pairs)
 
         # report
-        LOGGER.debug(f"created ShiftedWindowTransformerCorrNetwork with nside={self.nside} nside_down={self.nside_down} indices={len(self.indices)} num_channels={self.num_channels}")
-        LOGGER.debug(f" -- input shape {self.trainable_input_shape}")
-        LOGGER.debug(f" -- spins={self.spins}")
-        LOGGER.debug(f" -- num_corrs={self.num_corrs} num_channel_pairs={self.num_channel_pairs}")
-        LOGGER.debug(f" -- embed_dim={self.embed_dim} inner_embed_dim={inner_embed_dim} depth={depth} num_heads={num_heads} window_size={window_size} mlp_ratio={mlp_ratio} dropout={dropout} attention_dropout={attention_dropout}")
+        LOGGER.info(f"created ShiftedWindowTransformerCorrNetwork with nside={self.nside} nside_down={self.nside_down} indices={len(self.indices)} num_channels={self.num_channels}")
+        LOGGER.info(f" -- input shape {self.trainable_input_shape}")
+        LOGGER.info(f" -- spins={self.spins}")
+        LOGGER.info(f" -- num_corrs={self.num_corrs} num_channel_pairs={self.num_channel_pairs}")
+        LOGGER.info(f" -- embed_dim={self.embed_dim} inner_embed_dim={inner_embed_dim} depth={depth} num_heads={num_heads} window_size={window_size} mlp_ratio={mlp_ratio} dropout={dropout} attention_dropout={attention_dropout}")
 
 
 
@@ -636,7 +637,8 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         """Return one transformer embedding for every set of input maps."""
         
         for i, m in enumerate(maps):
-            LOGGER.debug(f"ShiftedWindowTransformerCorrNetwork: maps[{i}].shape={m.shape} dtype={m.dtype}")
+            if self.verbosity >= 2:
+                LOGGER.debug(f"ShiftedWindowTransformerCorrNetwork: maps[{i}].shape={m.shape} dtype={m.dtype}")
 
         # check the number of maps in the batch should be the same as the number of channels declared
         if len(maps) != self.num_channels:

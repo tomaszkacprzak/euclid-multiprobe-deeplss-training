@@ -17,6 +17,57 @@ from .corrs_transformer import get_footprint_indices
 LOGGER = logger.get_logger(__file__)
 
 
+from collections.abc import Sequence
+
+import torch
+import torch.nn as nn
+
+
+class MLP(nn.Module):
+    """Fully-connected network for inputs of shape (batch_size, in_features).
+
+    in_features  : number of input features (last dim of x)
+    hidden_dims  : e.g. [] (linear model), [128], [256, 128, 64]
+    out_features : e.g. 1 for regression, num_classes for logits
+    """
+
+    def __init__(
+        self,
+        in_features: int,
+        hidden_dims: Sequence[int],
+        out_features: int,
+        dropout: float = 0.0,
+    ) -> None:
+        super().__init__()
+        self.in_features = in_features
+        self.hidden_dims = list(hidden_dims)
+        self.out_features = out_features
+
+        dims = [in_features, *self.hidden_dims, out_features]
+
+        layers: list[nn.Module] = []
+        n_blocks = len(dims) - 1
+        for i in range(n_blocks):
+            layers.append(nn.Linear(dims[i], dims[i + 1]))
+            is_last = i == n_blocks - 1
+            if not is_last:
+                layers.append(nn.ReLU())      # no activation on the output layer
+                if dropout > 0.0:
+                    layers.append(nn.Dropout(dropout))
+
+        self.net = nn.Sequential(*layers)
+        self._init_weights()
+
+    def _init_weights(self) -> None:
+        for m in self.modules():
+            if isinstance(m, nn.Linear):
+                nn.init.kaiming_uniform_(m.weight, nonlinearity="relu")
+                nn.init.zeros_(m.bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
+
 class FlattenCorrelations(nn.Module):
     """Flatten the per-pair and per-separation axes of a correlation tensor.
 
@@ -192,13 +243,14 @@ class RunningIncrementalPCA(nn.Module):
                     self._pending = torch.empty(0, self.num_features, dtype=self.dtype)
                     embeddings = self._project(work)
                 else:
-                    LOGGER.debug(
-                        "RunningIncrementalPCA warm-up: %d/%d samples collected.",
-                        self._pending.shape[0],
-                        self._warmup_threshold(),
-                    )
-                    embeddings = self._project(work)
-                    # embeddings = work.new_zeros(work.shape[0], self.embed_dim)
+                    if LOGGER.isEnabledFor(logging.DEBUG):
+                        LOGGER.debug(
+                            "RunningIncrementalPCA warm-up: %d/%d samples collected.",
+                            self._pending.shape[0],
+                            self._warmup_threshold(),
+                        )
+                    # embeddings = self._project(work)
+                    embeddings = work.new_zeros(work.shape[0], self.embed_dim)
         elif self.is_fitted:
             embeddings = self._project(work)
         else:
@@ -223,7 +275,7 @@ class ScalerPCA(nn.Module):
 
         super().__init__()
         self.embed_dim = embed_dim
-        self.base_scaler = RunningAvgStdScaler(num_channels=self.embed_dim, per_sample=False)
+        self.base_scaler = RunningAvgStdScaler(num_channels=self.embed_dim, per_sample=False, name="scaler_corrs_pca")
 
     def forward(self, x: Tensor) -> Tensor:
 
@@ -343,6 +395,9 @@ class CorrPCA(nn.Module):
         # scale each pca component independently
         self.scaler = ScalerPCA(embed_dim=self.embed_dim)
 
+        # add MLP 
+        self.mlp = MLP(in_features=self.embed_dim, hidden_dims=[2*self.embed_dim, 2*self.embed_dim], out_features=self.embed_dim, dropout=0.0)
+
         # finalize the sequence exposed to the training pipeline. Despite the
         # name inherited from the transformer encoder, it holds no trainable
         # parameters: the scaler and PCA are updated by running statistics.
@@ -350,6 +405,7 @@ class CorrPCA(nn.Module):
             self.flattener,
             self.pca,
             self.scaler,
+            self.mlp,
         )
         self.trainable_input_shape = (self.batch_size, self.num_corrs, self.num_channel_pairs)
 
@@ -365,9 +421,10 @@ class CorrPCA(nn.Module):
 
     def forward(self, maps, weights) -> Tensor:
         """Return one PCA embedding for every set of input maps."""
-
-        for i, m in enumerate(maps):
-            LOGGER.debug(f"CorrPCA: maps[{i}].shape={m.shape} dtype={m.dtype}")
+        
+        if LOGGER.isEnabledFor(logging.DEBUG):
+            for i, m in enumerate(maps):
+                LOGGER.debug(f"CorrPCA: maps[{i}].shape={m.shape} dtype={m.dtype}")
 
         # check the number of maps in the batch should be the same as the number of channels declared
         if len(maps) != self.num_channels:
