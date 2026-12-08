@@ -871,7 +871,7 @@ def train(
                 # warm-up checks
                 if step < 10:
 
-                    _validate_gradient_flow(encoder)
+                    _validate_gradient_flow(model_loss)
 
                 # frequent metrics: report the mean loss over the window of
                 # steps since the last report, mirroring training_multi.py.

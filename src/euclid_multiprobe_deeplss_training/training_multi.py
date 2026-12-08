@@ -563,7 +563,7 @@ def train(
                         state.optimizer.step()
                         batch_losses.append(loss.detach())
                         if step < 10:
-                            single._validate_gradient_flow(state.encoder)
+                            single._validate_gradient_flow(state.model_loss)
 
                     # No metric collectives or CPU scalar transfers between
                     # reports. Keep every model's loss in one device vector.
