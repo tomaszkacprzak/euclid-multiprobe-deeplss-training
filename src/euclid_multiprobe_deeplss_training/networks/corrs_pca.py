@@ -197,7 +197,8 @@ class RunningIncrementalPCA(nn.Module):
                         self._pending.shape[0],
                         self._warmup_threshold(),
                     )
-                    embeddings = work.new_zeros(work.shape[0], self.embed_dim)
+                    embeddings = self._project(work)
+                    # embeddings = work.new_zeros(work.shape[0], self.embed_dim)
         elif self.is_fitted:
             embeddings = self._project(work)
         else:
@@ -307,9 +308,6 @@ class CorrPCA(nn.Module):
         # non-trainable part
         #
 
-        # scaler
-        self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True)
-
         # flattener
         self.flattener = FlattenCorrelations()
 
@@ -323,13 +321,17 @@ class CorrPCA(nn.Module):
             dtype=pca_dtype,
         )
 
+        # scale each pca component independently
+        self.scaler = RunningAvgStdScaler(num_channels=self.embed_dim, per_sample=True)
+
+
         # finalize the sequence exposed to the training pipeline. Despite the
         # name inherited from the transformer encoder, it holds no trainable
         # parameters: the scaler and PCA are updated by running statistics.
         self.trainable_sequence = nn.Sequential(
-            self.scaler,
             self.flattener,
             self.pca,
+            self.scaler,
         )
         self.trainable_input_shape = (self.batch_size, self.num_corrs, self.num_channel_pairs)
 

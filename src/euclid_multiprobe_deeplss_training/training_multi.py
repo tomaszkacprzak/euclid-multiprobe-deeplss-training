@@ -411,7 +411,7 @@ def train(
         # Match the single-model trainer's stochastic physics seed.
         physics_model = physics_class(
             config.forward_model, 
-            scalers=True, 
+            scalers=False, 
             device=device, 
             seed=int(time.time()),
             nside=nside, 
