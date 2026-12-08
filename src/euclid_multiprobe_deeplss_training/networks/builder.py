@@ -69,7 +69,7 @@ def build_encoder(encoder_name: str,
             model = ShiftedWindowTransformerCorrNetwork(**constructor_args)
 
 
-    elif encoder_name == "corr_pca":
+    elif encoder_name == "corrs_pca":
 
         from .corrs_pca import CorrPCA
         constructor_args = {
@@ -84,7 +84,7 @@ def build_encoder(encoder_name: str,
         }
         constructor_args.update(encoder_args or {})
 
-        with prints_to_log("corr_pca"):
+        with prints_to_log("corrs_pca"):
             model = CorrPCA(**constructor_args)
 
 
