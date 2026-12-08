@@ -216,6 +216,25 @@ class RunningIncrementalPCA(nn.Module):
             f"whiten={self.pca.whiten}, fitted={self.is_fitted}"
         )
 
+class ScalerPCA(nn.Module):
+    """Scaler adapted to PCA coefficients.
+    """
+    def __init__(self, embed_dim: int) -> None:
+
+        super().__init__()
+        self.embed_dim = embed_dim
+        self.base_scaler = RunningAvgStdScaler(num_channels=self.embed_dim, per_sample=False)
+
+    def forward(self, x: Tensor) -> Tensor:
+
+        x_ = x.reshape(x.shape[0], 1, x.shape[1])
+        x_ = self.base_scaler(x_)
+        return x_.reshape(x.shape[0], x.shape[1])
+
+    def extra_repr(self) -> str:
+        return f"embed_dim={self.embed_dim}"
+
+
 
 class CorrPCA(nn.Module):
     """Encode part-sky maps with a running PCA of their cross-correlations.
@@ -322,8 +341,7 @@ class CorrPCA(nn.Module):
         )
 
         # scale each pca component independently
-        self.scaler = RunningAvgStdScaler(num_channels=self.embed_dim, per_sample=True)
-
+        self.scaler = ScalerPCA(embed_dim=self.embed_dim)
 
         # finalize the sequence exposed to the training pipeline. Despite the
         # name inherited from the transformer encoder, it holds no trainable
