@@ -163,8 +163,10 @@ class RunningAvgStdScaler(nn.Module):
         std = self.running_std.to(dtype=work.dtype)                      # (C,)
         scale = std.clamp_min(self.eps)
 
-        LOGGER.debug(f"RunningAvgStdScaler {self.name} len(avg)={len(avg)} scale={avg}")
-        LOGGER.debug(f"RunningAvgStdScaler {self.name} len(scale)={len(scale)} scale={scale}")
+
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
+            LOGGER.debug(f"RunningAvgStdScaler {self.name} len(avg)={len(avg)} scale={avg}")
+            LOGGER.debug(f"RunningAvgStdScaler {self.name} len(scale)={len(scale)} scale={scale}")
 
         return ((work - avg) / scale).to(dtype=x.dtype)
 

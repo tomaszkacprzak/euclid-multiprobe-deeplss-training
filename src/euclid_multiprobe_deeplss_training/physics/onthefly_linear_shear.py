@@ -304,7 +304,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         assert dg.shape[-1] == tomo_bg.shape[-1], "The number of bias parameters must match the number of tomographic bins"
         # convert density contrast to mean number counts
         ng = galaxy_density_to_count(ng_bar, dg, tomo_bg).to(torch.float32)
-        if LOGGER.isEnabledFor(logging.DEBUG):
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
             LOGGER.debug(f'drawn poisson galaxy clustering map ng={ng.shape} dtype={ng.dtype} min={ng.min():>10.3f} max={ng.max():>10.3f} mean={ng.mean():>10.3f} nnz={(ng!=0).sum()} size={ng.size}')
 
         #
@@ -316,7 +316,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         ids_bsc = [20, 21, 22, 23, 24, 25] # bsc1, bsc2, bsc3, bsc4, bsc5, bsc6
         tomo_bsc = targets[:, ids_bsc].unsqueeze(1) # shape (batch_size, 1, n_WL_bins)
         ns = galaxy_density_to_count(ng_bar, ds, tomo_bsc).to(torch.float32)
-        if LOGGER.isEnabledFor(logging.DEBUG):
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
             LOGGER.debug(f'drawn poisson galaxy clustering map ns={ns.shape} dtype={ns.dtype} min={ns.min():>10.3f} max={ns.max():>10.3f} mean={ns.mean():>10.3f}')
 
         #
@@ -334,7 +334,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         gg2_noise_temp[select] = 0
         gg1.add_(gg1_noise_temp)
         gg2.add_(gg2_noise_temp)
-        if LOGGER.isEnabledFor(logging.DEBUG):
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
             LOGGER.debug(f'created weak lensing map gg1={gg1.shape} dtype={gg1.dtype} min={gg1.min():>10.3f} max={gg1.max():>10.3f} mean={gg1.mean():>10.3f}')
             LOGGER.debug(f'created weak lensing map gg2={gg2.shape} dtype={gg2.dtype} min={gg2.min():>10.3f} max={gg2.max():>10.3f} mean={gg2.mean():>10.3f}')
         
@@ -355,7 +355,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         # 
 
         # final report
-        if LOGGER.isEnabledFor(logging.DEBUG):
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
             LOGGER.debug(f'gg1.shape={gg1.shape}, gg1.dtype={gg1.dtype}')
             LOGGER.debug(f'gg2.shape={gg2.shape}, gg2.dtype={gg2.dtype}')
             LOGGER.debug(f'ns.shape={ns.shape}, ns.dtype={ns.dtype}')
@@ -366,7 +366,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         gg = torch.complex(gg1, gg2)
         inputs = list(gg.unbind(dim=-1) + ns.unbind(dim=-1) + ng.unbind(dim=-1))
 
-        if LOGGER.isEnabledFor(logging.DEBUG):
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
             for i, inp in enumerate(inputs):
                 LOGGER.debug(f'inputs[{i}].shape={inp.shape} dtype={inp.dtype}')
 

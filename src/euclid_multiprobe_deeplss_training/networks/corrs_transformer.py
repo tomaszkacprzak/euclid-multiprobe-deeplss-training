@@ -539,7 +539,6 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         attention_dropout: float = 0.0,
         scaler: str = "none", # "none", "asinh"
         weighted_correlations: bool = True,
-        verbosity: int = 0,
     ) -> None:
         super().__init__()
 
@@ -635,10 +634,10 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
 
     def forward(self, maps, weights) -> torch.Tensor:
         """Return one transformer embedding for every set of input maps."""
-        
-        for i, m in enumerate(maps):
-            if self.verbosity >= 2:
-                LOGGER.debug(f"ShiftedWindowTransformerCorrNetwork: maps[{i}].shape={m.shape} dtype={m.dtype}")
+
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
+            for i, m in enumerate(maps):
+                    LOGGER.debug(f"ShiftedWindowTransformerCorrNetwork: maps[{i}].shape={m.shape} dtype={m.dtype}")
 
         # check the number of maps in the batch should be the same as the number of channels declared
         if len(maps) != self.num_channels:

@@ -243,7 +243,7 @@ class RunningIncrementalPCA(nn.Module):
                     self._pending = torch.empty(0, self.num_features, dtype=self.dtype)
                     embeddings = self._project(work)
                 else:
-                    if LOGGER.isEnabledFor(logging.DEBUG):
+                    if LOGGER.isEnabledFor(logger.logging.DEBUG):
                         LOGGER.debug(
                             "RunningIncrementalPCA warm-up: %d/%d samples collected.",
                             self._pending.shape[0],
@@ -392,8 +392,9 @@ class CorrPCA(nn.Module):
             dtype=pca_dtype,
         )
 
-        # scale each pca component independently
-        self.scaler = ScalerPCA(embed_dim=self.embed_dim)
+        # scale maps 
+        self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True, name="scaler_corrs_pca")
+        self.scaler_pca = ScalerPCA(embed_dim=self.embed_dim)
 
         # add MLP 
         self.mlp = MLP(in_features=self.embed_dim, hidden_dims=[2*self.embed_dim, 2*self.embed_dim], out_features=self.embed_dim, dropout=0.0)
@@ -402,9 +403,10 @@ class CorrPCA(nn.Module):
         # name inherited from the transformer encoder, it holds no trainable
         # parameters: the scaler and PCA are updated by running statistics.
         self.trainable_sequence = nn.Sequential(
+            self.scaler,
             self.flattener,
             self.pca,
-            self.scaler,
+            self.scaler_pca,
             self.mlp,
         )
         self.trainable_input_shape = (self.batch_size, self.num_corrs, self.num_channel_pairs)
@@ -422,7 +424,7 @@ class CorrPCA(nn.Module):
     def forward(self, maps, weights) -> Tensor:
         """Return one PCA embedding for every set of input maps."""
         
-        if LOGGER.isEnabledFor(logging.DEBUG):
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
             for i, m in enumerate(maps):
                 LOGGER.debug(f"CorrPCA: maps[{i}].shape={m.shape} dtype={m.dtype}")
 
