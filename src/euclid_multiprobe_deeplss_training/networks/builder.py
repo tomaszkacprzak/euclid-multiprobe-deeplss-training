@@ -88,6 +88,21 @@ def build_encoder(encoder_name: str,
             model = CorrPCA(**constructor_args)
 
 
+    elif encoder_name == "healpix_vit":
+
+        # predicts the targets directly, so embed_dim and nside_down are not used
+        from .healpix_transformer import HealpixVisionTransformer
+        model = HealpixVisionTransformer(
+            batch_size=batch_size,
+            spins=physics_model.maps_spins,
+            num_pixels=num_pixels,
+            nside=nside,
+            indices=indices,
+            num_targets=physics_model.num_targets,
+            **(encoder_args or {}),
+        )
+
+
     else:
 
         raise ValueError(f"Encoder {encoder_name} not supported")
@@ -106,7 +121,8 @@ def build_loss(loss_name: str,
     if loss_name == "mse":
 
         from .mse_loss import MSEModel
-        model = MSEModel(encoder, embed_dim, num_targets)
+        # encoders that predict the targets themselves get the identity head instead of a linear one
+        model = MSEModel(encoder, embed_dim, num_targets, identity_head=getattr(encoder, "predicts_targets", False))
         
 
     else:

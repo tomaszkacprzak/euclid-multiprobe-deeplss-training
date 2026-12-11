@@ -16,14 +16,28 @@ class MSEHead(nn.Module):
     def predict(self, z: torch.Tensor) -> torch.Tensor:
         return self.linear(z)
 
+class MSEIdentityHead(nn.Module):
+    """MSE head for encoders whose outputs already are the predictions; it has no parameters."""
+
+    def __init__(self):
+        super().__init__()
+        self.mse_loss = nn.MSELoss()
+
+    def forward(self, z: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+        return self.mse_loss(z, y)
+
+    @torch.no_grad()
+    def predict(self, z: torch.Tensor) -> torch.Tensor:
+        return z
+
 class MSEModel(nn.Module):
 
-    def __init__(self, encoder: nn.Module, embed_dim: int, num_targets: int):
+    def __init__(self, encoder: nn.Module, embed_dim: int, num_targets: int, identity_head: bool = False):
         super().__init__()
         self.encoder = encoder
         self.num_targets = num_targets
         self.embed_dim = embed_dim
-        self.loss = MSEHead(self.embed_dim, self.num_targets)
+        self.loss = MSEIdentityHead() if identity_head else MSEHead(self.embed_dim, self.num_targets)
 
     def forward(self, inputs, weights, targets: torch.Tensor) -> torch.Tensor:
         predictions = self.encoder(inputs, weights)
