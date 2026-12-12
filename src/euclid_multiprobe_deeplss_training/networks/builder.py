@@ -8,7 +8,7 @@ LOGGER = get_logger(__file__)
     
 def build_encoder(encoder_name: str,
                   num_input_maps: int,
-                  embed_dim: int,
+                  embed_dim: int | None,
                   nside: int,
                   nside_down: int,
                   num_pixels: int,
@@ -17,6 +17,8 @@ def build_encoder(encoder_name: str,
                   encoder_args: dict | None = None,
                   physics_model = None,
                   device: torch.device | str | None = None):
+
+    embed_dim = embed_dim if embed_dim is not None else physics_model.num_targets
 
     if encoder_name == "nested_transformer_hierarchical":
         
@@ -60,7 +62,7 @@ def build_encoder(encoder_name: str,
             "nside_down": nside_down,
             "num_channels": num_input_maps,
             "spins": physics_model.maps_spins,
-            "embed_dim": embed_dim if embed_dim is not None else physics_model.num_targets,
+            "embed_dim": embed_dim,
             "device": device,
         }
         constructor_args.update(encoder_args or {})
@@ -79,7 +81,7 @@ def build_encoder(encoder_name: str,
             "nside_down": nside_down,
             "num_channels": num_input_maps,
             "spins": physics_model.maps_spins,
-            "embed_dim": embed_dim if embed_dim is not None else physics_model.num_targets,
+            "embed_dim": embed_dim,
             "device": device,
         }
         constructor_args.update(encoder_args or {})
@@ -98,7 +100,7 @@ def build_encoder(encoder_name: str,
             "num_pixels": num_pixels,
             "num_input_maps": num_input_maps,
             "batch_size": batch_size,
-            "embed_dim": embed_dim if embed_dim is not None else physics_model.num_targets,
+            "embed_dim": embed_dim,
             "spins": physics_model.maps_spins,
             "n_filters": 32,
             "downsampling_layers": 2,
@@ -162,6 +164,8 @@ def build_loss(loss_name: str,
                num_targets: int,
                batch_size: int,
                loss_args: dict | None = None):
+
+    embed_dim = embed_dim if embed_dim is not None else num_targets
 
     if loss_name == "mse":
 
