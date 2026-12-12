@@ -505,6 +505,16 @@ class FlattenChannels(nn.Module):
     def forward(self, x):
         return x.reshape(x.shape[0], -1, 1)
 
+########################################################################################
+########################################################################################
+##
+##
+## Main network class
+##
+##
+########################################################################################
+########################################################################################
+
 class ShiftedWindowTransformerCorrNetwork(nn.Module):
     """Encode part-sky maps by applying a transformer to their correlations.
 
