@@ -60,7 +60,7 @@ def build_encoder(encoder_name: str,
             "nside_down": nside_down,
             "num_channels": num_input_maps,
             "spins": physics_model.maps_spins,
-            "embed_dim": embed_dim,
+            "embed_dim": embed_dim if embed_dim is not None else physics_model.num_targets,
             "device": device,
         }
         constructor_args.update(encoder_args or {})
@@ -79,7 +79,7 @@ def build_encoder(encoder_name: str,
             "nside_down": nside_down,
             "num_channels": num_input_maps,
             "spins": physics_model.maps_spins,
-            "embed_dim": embed_dim,
+            "embed_dim": embed_dim if embed_dim is not None else physics_model.num_targets,
             "device": device,
         }
         constructor_args.update(encoder_args or {})

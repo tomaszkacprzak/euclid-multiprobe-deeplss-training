@@ -109,7 +109,7 @@ def _model_configs(config: Config) -> dict[str, Config]:
             training[key] = deepcopy(specification.get(key, {}))
             if not isinstance(training[key], Mapping):
                 raise TypeError(f"{key} for encoder model {name!r} must be a mapping.")
-        for key in ("encoder_name", "embed_dim", "loss_function", "learning_rate"):
+        for key in ("encoder_name", "loss_function", "learning_rate"):
             if training.get(key) is None:
                 raise ValueError(f"Missing {key!r} for encoder model {name!r}.")
         training["tag"] = str(Path(config.training["tag"]) / name)
