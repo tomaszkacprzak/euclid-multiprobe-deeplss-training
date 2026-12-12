@@ -11,6 +11,7 @@ from torch import Tensor, nn
 
 from euclid_multiprobe_deeplss_training.utils import logger
 
+from .base_network import BaseNetwork
 from .common import RunningAvgStdScaler
 from .corrs_transformer import get_footprint_indices
 
@@ -298,7 +299,7 @@ class ScalerPCA(nn.Module):
 ########################################################################################
 
 
-class CorrPCA(nn.Module):
+class CorrsPCA(BaseNetwork):
     """Encode part-sky maps with a running PCA of their cross-correlations.
 
     This mirrors the sequential processing flow of
@@ -412,14 +413,16 @@ class CorrPCA(nn.Module):
         # finalize the sequence exposed to the training pipeline. Despite the
         # name inherited from the transformer encoder, it holds no trainable
         # parameters: the scaler and PCA are updated by running statistics.
-        self.trainable_sequence = nn.Sequential(
-            self.scaler,
-            self.flattener,
-            self.pca,
-            self.scaler_pca,
-            self.mlp,
+        self.set_trainable_sequence(
+            nn.Sequential(
+                self.scaler,
+                self.flattener,
+                self.pca,
+                self.scaler_pca,
+                self.mlp,
+            ),
+            (self.batch_size, self.num_corrs, self.num_channel_pairs),
         )
-        self.trainable_input_shape = (self.batch_size, self.num_corrs, self.num_channel_pairs)
 
         # report
         LOGGER.debug(

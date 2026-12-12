@@ -1,5 +1,5 @@
-from .nested_transfomer import MLP, NestedHierarchicalLocalWindowTransformer
-from .common import RunningAvgStdScaler
+from .base_network import BaseNetwork
+from .common import RunningAvgStdScaler, MLP
 import math
 import healpy as hp
 import numpy as np
@@ -196,7 +196,7 @@ class TargetQueryDecoderHead(nn.Module):
 ########################################################################################
 ########################################################################################
 
-class HealpixPlainVisionTransformer(nn.Module):
+class HealpixPlainVisionTransformer(BaseNetwork):
     """Plain (merge-free) vision transformer on a NEST HEALPix footprint that predicts the targets directly.
 
     1. scaler: per-channel running standardisation, as in the nested transformer
@@ -268,13 +268,15 @@ class HealpixPlainVisionTransformer(nn.Module):
         )
         self.head = TargetQueryDecoderHead(dim, num_targets, num_heads, mlp_ratio)
 
-        self.trainable_sequence = nn.Sequential(
-            self.scaler,
-            self.stem,
-            self.transformer,
-            self.head,
+        self.set_trainable_sequence(
+            nn.Sequential(
+                self.scaler,
+                self.stem,
+                self.transformer,
+                self.head,
+            ),
+            (self.batch_size, self.num_pixels, self.num_channels),
         )
-        self.trainable_input_shape = (self.batch_size, self.num_pixels, self.num_channels)
 
         LOGGER.info(
             f"created HealpixVisionTransformer with nside={nside} num_pixels={num_pixels} num_tokens={self.num_tokens} "

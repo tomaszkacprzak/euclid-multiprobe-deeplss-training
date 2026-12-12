@@ -496,3 +496,19 @@ class ChannelStdScaler(nn.Module):
         var = self.running_var.to(x.dtype)
         scale = torch.rsqrt(var + self.eps).clamp(max=self.max_scale)
         return x * scale.reshape((1, -1) + (1,) * (x.dim() - 2))
+
+
+class MLP(nn.Module):
+    def __init__(self, dim, mlp_ratio=4):
+        super().__init__()
+
+        hidden_dim = dim * mlp_ratio
+
+        self.net = nn.Sequential(
+            nn.Linear(dim, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, dim),
+        )
+
+    def forward(self, x):
+        return self.net(x)

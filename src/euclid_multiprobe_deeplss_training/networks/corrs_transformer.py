@@ -9,6 +9,7 @@ import torch
 import torch.nn.functional as F
 from nestcorr.nestcorr import NestcorrFastFootprint
 from nestcorr.pairs import get_pairs_filename
+from .base_network import BaseNetwork
 from .common import RunningAvgStdScaler
 from torch import Tensor, nn
 
@@ -515,7 +516,7 @@ class FlattenChannels(nn.Module):
 ########################################################################################
 ########################################################################################
 
-class ShiftedWindowTransformerCorrNetwork(nn.Module):
+class ShiftedWindowTransformerCorrNetwork(BaseNetwork):
     """Encode part-sky maps by applying a transformer to their correlations.
 
     Maps and weights are channel lists with entries shaped ``(batch, pixels)``.
@@ -626,12 +627,14 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         )
 
         # finalize trainable sequence
-        self.trainable_sequence = nn.Sequential(
-            self.scaler,
-            self.flattener,
-            self.transformer,
+        self.set_trainable_sequence(
+            nn.Sequential(
+                self.scaler,
+                self.flattener,
+                self.transformer,
+            ),
+            (self.batch_size, self.num_corrs, self.num_channel_pairs),
         )
-        self.trainable_input_shape = (self.batch_size, self.num_corrs, self.num_channel_pairs)
 
         # report
         LOGGER.info(f"created ShiftedWindowTransformerCorrNetwork with nside={self.nside} nside_down={self.nside_down} indices={len(self.indices)} num_channels={self.num_channels}")

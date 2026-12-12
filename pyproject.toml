@@ -45,6 +45,7 @@ dependencies = [
   "trianglechain",
   "nestcorr",
   "incremental-pca-torch",
+  "deepsphere",
 ]
 
 [project.optional-dependencies]

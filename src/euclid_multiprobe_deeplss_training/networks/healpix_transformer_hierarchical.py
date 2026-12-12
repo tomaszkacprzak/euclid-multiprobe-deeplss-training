@@ -1,4 +1,5 @@
-from .common import RunningAvgStdScaler
+from .base_network import BaseNetwork
+from .common import RunningAvgStdScaler, MLP
 import math
 import healpy as hp
 import numpy as np
@@ -55,20 +56,6 @@ def make_channel_dims(base_embed_dim, num_nested_levels, growth):
     return dims
 
 
-class MLP(nn.Module):
-    def __init__(self, dim, mlp_ratio=4):
-        super().__init__()
-
-        hidden_dim = dim * mlp_ratio
-
-        self.net = nn.Sequential(
-            nn.Linear(dim, hidden_dim),
-            nn.GELU(),
-            nn.Linear(hidden_dim, dim),
-        )
-
-    def forward(self, x):
-        return self.net(x)
 
 
 class TransformerBlock(nn.Module):
@@ -528,7 +515,7 @@ class FlatToNested(nn.Module):
 ########################################################################################
 ########################################################################################
 
-class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
+class HealpixNestedHierarchicalLocalWindowTransformer(BaseNetwork):
 
     def __init__(self, batch_size, spins, num_pixels, nside, nside_down, num_input_maps, **kwargs):
 
@@ -562,12 +549,14 @@ class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
         self.nester = FlatToNested(nested_shape=self.nested_shape)
 
         self.embed_dim = self.transformer.embed_dim
-        self.trainable_sequence = nn.Sequential(
-            self.scaler,
-            self.nester,
-            self.transformer,
+        self.set_trainable_sequence(
+            nn.Sequential(
+                self.scaler,
+                self.nester,
+                self.transformer,
+            ),
+            (self.batch_size, self.num_pixels, self.num_channels),
         )
-        self.trainable_input_shape = (self.batch_size, self.num_pixels, self.num_channels)
 
         LOGGER.debug(f"created HealpixNestedHierarchicalLocalWindowTransformer with nside={nside} nside_down={nside_down} num_pixels={num_pixels}")
         LOGGER.debug(f" -- spins={spins}")

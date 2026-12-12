@@ -71,7 +71,7 @@ def build_encoder(encoder_name: str,
 
     elif encoder_name == "corrs_pca":
 
-        from .corrs_pca import CorrPCA
+        from .corrs_pca import CorrsPCA
         constructor_args = {
             "batch_size": batch_size,
             "indices": indices,
@@ -85,7 +85,7 @@ def build_encoder(encoder_name: str,
         constructor_args.update(encoder_args or {})
 
         with prints_to_log("corrs_pca"):
-            model = CorrPCA(**constructor_args)
+            model = CorrsPCA(**constructor_args)
 
 
     elif encoder_name == "nested_transformer_plain":
