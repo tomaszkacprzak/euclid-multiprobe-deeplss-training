@@ -56,7 +56,7 @@ def galaxy_density_to_count(ng_bar, dg, bg):
 class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def __init__(self, conf, 
-                 scalers=False,
+                 scalers=True,
                  normalizations=False, 
                  seed=424344, 
                  num_samples_prior=1_000_000, 
