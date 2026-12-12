@@ -94,6 +94,24 @@ def _unwrap_parallel_module(module: nn.Module) -> nn.Module:
     return module.module if isinstance(module, DDP) else module
 
 
+def _exclude_sparse_ddp_buffers(model: nn.Module) -> set[str]:
+    """Exclude sparse buffers from DDP synchronization.
+
+    DDP broadcasts module buffers from rank zero at the start of every forward
+    pass, but the underlying collective has no support for sparse tensors, so
+    modules holding sparse COO buffers (e.g. deepsphere ``sparse_L`` /
+    ``sparse_kernel``) raise ``RuntimeError: No support for sparse tensors``.
+    Those buffers are fixed graph/smoothing operators, identical on every rank
+    and never trained, so leaving them unsynchronized is safe.  Dense stateful
+    buffers (running-stat scalers, PCA mirrors, ...) keep synchronizing.
+    """
+    names = {name for name, buffer in model.named_buffers() if buffer.is_sparse}
+    if names:
+        ignored = set(getattr(model, "_ddp_params_and_buffers_to_ignore", ()))
+        DDP._set_params_and_buffers_to_ignore_for_model(model, ignored | names)
+    return names
+
+
 def _setup_ddp(config: Config, requested_device: torch.device | str | None) -> tuple[bool, int, int, int, torch.device]:
     """Initialize DDP from torchrun environment variables and choose this rank's device."""
     import os
@@ -738,10 +756,9 @@ def train(
     #
     if ddp_enabled and any(parameter.requires_grad for parameter in model_loss.parameters()):
         ddp_kwargs = {"device_ids": [local_rank], "output_device": local_rank} if device.type == "cuda" else {}
-        # Sparse buffers (e.g. deepsphere ``sparse_L``/``sparse_kernel``) cannot
-        # be broadcast by DDP. They are fixed graph/smoothing operators that are
-        # identical on every rank and never trained, so skip buffer sync.
-        ddp_kwargs["broadcast_buffers"] = False
+        excluded_buffers = _exclude_sparse_ddp_buffers(model_loss)
+        if excluded_buffers:
+            LOGGER.info(f"Excluded {len(excluded_buffers)} sparse buffers from DDP synchronization")
         model_loss = DDP(model_loss, **ddp_kwargs)
 
     #

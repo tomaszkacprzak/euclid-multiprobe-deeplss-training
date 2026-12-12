@@ -474,14 +474,13 @@ def train(
 
             if ddp_enabled and any(parameter.requires_grad for parameter in model_loss.parameters()):
                 ignored_buffers = _exclude_static_ddp_buffers(model_loss)
-                if ignored_buffers:
-                    LOGGER.info(f"Model {name}: excluded {len(ignored_buffers)} fixed geometry buffers from DDP synchronization")
-                kwargs = {"device_ids": [local_rank], "output_device": local_rank} if device.type == "cuda" else {}
                 # Sparse buffers (e.g. deepsphere ``sparse_L``/``sparse_kernel``)
-                # cannot be broadcast by DDP. They are fixed graph/smoothing
-                # operators, identical on every rank and never trained, so skip
-                # buffer sync entirely.
-                kwargs["broadcast_buffers"] = False
+                # cannot be broadcast by DDP, so exclude only those; dense
+                # running-stat scalers stay synchronized.
+                ignored_buffers |= single._exclude_sparse_ddp_buffers(model_loss)
+                if ignored_buffers:
+                    LOGGER.info(f"Model {name}: excluded {len(ignored_buffers)} fixed/sparse buffers from DDP synchronization")
+                kwargs = {"device_ids": [local_rank], "output_device": local_rank} if device.type == "cuda" else {}
                 model_loss = DDP(model_loss, **kwargs)
 
             #
