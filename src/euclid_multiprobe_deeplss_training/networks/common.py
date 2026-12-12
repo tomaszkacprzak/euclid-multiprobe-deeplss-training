@@ -512,3 +512,20 @@ class MLP(nn.Module):
 
     def forward(self, x):
         return self.net(x)
+
+
+def stack_channels(inputs):
+    """Stack a list of ``(batch_size, num_pixels)`` maps into ``(batch_size, num_pixels, num_channels)``.
+
+    Complex (spin-2) maps contribute their real and imaginary parts as two
+    consecutive channels, so the number of output channels matches
+    ``num_scalar_maps + 2 * num_complex_maps``. Shared by the map encoders.
+    """
+    channels = []
+    for x in inputs:
+        if x.is_complex():
+            channels.append(x.real)
+            channels.append(x.imag)
+        else:
+            channels.append(x)
+    return torch.stack(channels, dim=-1)

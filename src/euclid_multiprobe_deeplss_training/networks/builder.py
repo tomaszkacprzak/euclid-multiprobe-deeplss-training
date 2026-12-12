@@ -131,6 +131,23 @@ def build_encoder(encoder_name: str,
         )
 
 
+    elif encoder_name == "patchcnn_resnet":
+
+        # predicts the targets directly, so embed_dim is not used
+        from .patchcnn_resnet import PatchCnnResnet
+        model = PatchCnnResnet(
+            batch_size=batch_size,
+            spins=physics_model.maps_spins,
+            num_pixels=num_pixels,
+            nside=nside,
+            nside_down=nside_down,
+            indices=indices,
+            num_targets=physics_model.num_targets,
+            num_input_maps=num_input_maps,
+            **(encoder_args or {}),
+        )
+
+
     else:
 
         raise ValueError(f"Encoder {encoder_name} not supported")
