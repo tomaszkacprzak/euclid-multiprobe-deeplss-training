@@ -373,7 +373,7 @@ def train(
     device: torch.device | str | None = None,
 ) -> dict[str, Any]:
     """Train every encoder in lockstep, returning independent results by name."""
-    from .dataloaders import OntheflyPipeline
+    from .loaders.dataloaders import OntheflyPipeline
     from .networks.builder import build_encoder, build_loss
 
     config = _coerce_config(config_or_path)
