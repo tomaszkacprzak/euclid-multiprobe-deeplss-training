@@ -88,6 +88,34 @@ def build_encoder(encoder_name: str,
             model = CorrsPCA(**constructor_args)
 
 
+    elif encoder_name == "deepsphere_resnet":
+
+        from .deepsphere_resnet import ResnetDeepSphereRegressor
+        constructor_args = {
+            "nside": nside,
+            "nside_down": nside_down,
+            "indices": indices,
+            "num_pixels": num_pixels,
+            "num_input_maps": num_input_maps,
+            "batch_size": batch_size,
+            "embed_dim": embed_dim if embed_dim is not None else physics_model.num_targets,
+            "spins": physics_model.maps_spins,
+            "n_filters": 32,
+            "downsampling_layers": 2,
+            "cheby_layers": 2,
+            "residual_layers": 6,
+            "poly_degree": 5,
+            "n_neighbors": 20,
+        }
+        constructor_args.update(encoder_args or {})
+
+        model = ResnetDeepSphereRegressor(**constructor_args)
+
+        LOGGER.info(f"Built ResnetDeepSphereRegressor {encoder_name}")
+        LOGGER.info(f"  num_input_maps: {num_input_maps}, embed_dim: {constructor_args['embed_dim']}")
+        LOGGER.info(f"  encoder_args: {constructor_args}")
+
+
     elif encoder_name == "nested_transformer_plain":
 
         # predicts the targets directly, so embed_dim and nside_down are not used
