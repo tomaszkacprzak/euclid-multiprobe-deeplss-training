@@ -738,6 +738,10 @@ def train(
     #
     if ddp_enabled and any(parameter.requires_grad for parameter in model_loss.parameters()):
         ddp_kwargs = {"device_ids": [local_rank], "output_device": local_rank} if device.type == "cuda" else {}
+        # Sparse buffers (e.g. deepsphere ``sparse_L``/``sparse_kernel``) cannot
+        # be broadcast by DDP. They are fixed graph/smoothing operators that are
+        # identical on every rank and never trained, so skip buffer sync.
+        ddp_kwargs["broadcast_buffers"] = False
         model_loss = DDP(model_loss, **ddp_kwargs)
 
     #
