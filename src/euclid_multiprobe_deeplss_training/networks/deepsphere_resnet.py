@@ -24,6 +24,7 @@ from torch.nn import functional as F
 from euclid_multiprobe_deeplss_training.utils import logger
 
 from .base_network import BaseNetwork
+from .common import RunningAvgStdScaler
 
 LOGGER = logger.get_logger(__file__)
 
@@ -50,8 +51,10 @@ class ResnetDeepSphereRegressor(HealpyGCNN, BaseNetwork):
     The implementation is preserved from the original DeepSphere example; it
     subclasses both :class:`deepsphere.HealpyGCNN` (the graph-convolution
     container) and :class:`BaseNetwork` (the training interface). The layer
-    stack ends in ``Flatten -> LayerNorm -> Linear(embed_dim)``, so ``forward``
-    returns an ``(batch_size, embed_dim)`` embedding.
+    stack starts with the per-channel :class:`RunningAvgStdScaler` used by the
+    other map encoders and ends in ``Flatten -> LayerNorm ->
+    Linear(embed_dim)``, so ``forward`` returns an ``(batch_size, embed_dim)``
+    embedding.
     """
 
     def __init__(
@@ -138,7 +141,16 @@ class ResnetDeepSphereRegressor(HealpyGCNN, BaseNetwork):
         # layer stack
         #
 
-        layers: list[nn.Module] = []
+        # Per-channel running standardisation of the stacked maps, as in the
+        # other map encoders. It preserves the channel count, so the graph
+        # layers still see ``num_channels`` input features.
+        scaler = RunningAvgStdScaler(
+            num_channels=self.num_channels,
+            per_sample=True,
+            name="scaler_deepsphere_resnet",
+        )
+
+        layers: list[nn.Module] = [scaler]
 
         # Downsampling / pseudo-convolution stack.
         current_filters = self.n_filters
@@ -189,6 +201,8 @@ class ResnetDeepSphereRegressor(HealpyGCNN, BaseNetwork):
             initial_Fin=self.num_channels,
         )
         self.layers_use = nn.Sequential(*self.layers_use)
+        # Expose the scaler directly too, matching the other map encoders.
+        self.scaler = scaler
         self.trainable_input_shape = (self.batch_size, self.num_pixels, self.num_channels)
 
         LOGGER.info(
