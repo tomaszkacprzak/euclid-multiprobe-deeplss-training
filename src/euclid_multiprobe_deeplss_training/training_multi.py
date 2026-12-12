@@ -39,7 +39,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.nn.utils import clip_grad_norm_
 
 from . import training as single
-from .networks.mse_loss import MSEModel
+from .networks.losses import MSEModel
 from .utils.config import Config, ConfigPaths, config_paths, load_config
 from .utils.logger import get_logger
 

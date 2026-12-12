@@ -18,9 +18,9 @@ def build_encoder(encoder_name: str,
                   physics_model = None,
                   device: torch.device | str | None = None):
 
-    if encoder_name == "nested_transformer":
+    if encoder_name == "nested_transformer_hierarchical":
         
-        from .healpix_transformer import HealpixNestedHierarchicalLocalWindowTransformer as TransformerClass
+        from .healpix_transformer_hierarchical import HealpixNestedHierarchicalLocalWindowTransformer as TransformerClass
 
         constructor_args = {
             "base_embed_dim": 256,
@@ -88,11 +88,11 @@ def build_encoder(encoder_name: str,
             model = CorrPCA(**constructor_args)
 
 
-    elif encoder_name == "healpix_vit":
+    elif encoder_name == "nested_transformer_plain":
 
         # predicts the targets directly, so embed_dim and nside_down are not used
-        from .healpix_transformer import HealpixVisionTransformer
-        model = HealpixVisionTransformer(
+        from .healpix_transformer_plain import HealpixPlainVisionTransformer
+        model = HealpixPlainVisionTransformer(
             batch_size=batch_size,
             spins=physics_model.maps_spins,
             num_pixels=num_pixels,
@@ -120,7 +120,7 @@ def build_loss(loss_name: str,
 
     if loss_name == "mse":
 
-        from .mse_loss import MSEModel
+        from .losses import MSEModel
         # encoders that predict the targets themselves get the identity head instead of a linear one
         model = MSEModel(encoder, embed_dim, num_targets, identity_head=getattr(encoder, "predicts_targets", False))
         

@@ -608,7 +608,7 @@ def train(
     supports deterministic seeking; for now, restarts resume model/loss/
     optimizer/global-step state rather than seeking to the prior stream item.
     """
-    from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
+    from euclid_multiprobe_deeplss_training.loaders.dataloaders import OntheflyPipeline
 
     from .networks.builder import build_encoder, build_loss
 
