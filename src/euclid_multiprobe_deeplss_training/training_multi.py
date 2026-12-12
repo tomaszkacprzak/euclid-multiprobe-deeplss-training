@@ -105,13 +105,15 @@ def _model_configs(config: Config) -> dict[str, Config]:
         training.update(deepcopy(dict(specification)))
         # Do not inherit encoder-specific arguments from a merged single-model
         # base config (e.g. nested-transformer arguments for a corrs encoder).
-        for key in ("encoder_args", "loss_args"):
+        for key in ("encoder_args", "loss_args"): # empth dict defaults
             training[key] = deepcopy(specification.get(key, {}))
             if not isinstance(training[key], Mapping):
                 raise TypeError(f"{key} for encoder model {name!r} must be a mapping.")
-        for key in ("encoder_name", "loss_function", "learning_rate"):
+        for key in ("encoder_name", "loss_function", "learning_rate"): # required
             if training.get(key) is None:
                 raise ValueError(f"Missing {key!r} for encoder model {name!r}.")
+        for key in ("embed_dim",): # optional, set to None
+            training[key] = deepcopy(specification.get(key, None))
         training["tag"] = str(Path(config.training["tag"]) / name)
         if config.training.get("wandb_run_name"):
             training["wandb_run_name"] = f"{config.training['wandb_run_name']}/{name}"
