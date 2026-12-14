@@ -21,9 +21,7 @@ The pipeline is:
 2. **Residual CNN.** The ``num_patches`` axis is treated as independent: the CNN
    folds it into the batch dimension while it runs and restores it afterwards,
    so a stack of residual ``3x3`` convolutions encodes every image without any
-   information exchange between patches. Group normalisation keeps the
-   normalisation per patch/sample, so the patches never share statistics through
-   the network either.
+   information exchange between patches.
 
 3. **Per-target read-out.** A final ``1x1`` convolution produces ``num_targets``
    filter maps. Each filter is one regression target, and the embedding is its
@@ -35,8 +33,6 @@ parameter-free identity MSE head.
 """
 
 from __future__ import annotations
-
-import math
 
 import healpy as hp
 import numpy as np
@@ -113,18 +109,6 @@ def build_patch_image_index(
     return torch.from_numpy(pixel_index), num_patches, patch_size
 
 
-def _group_norm(num_channels: int, max_groups: int = 8) -> nn.Module:
-    """GroupNorm with as many groups as possible up to ``max_groups``.
-
-    ``num_channels`` is not necessarily divisible by ``max_groups`` (channel
-    widths double stage by stage), so the group count is their greatest common
-    divisor. One group degenerates to a per-patch LayerNorm over channels and
-    pixels, which is still independent across patches.
-    """
-    groups = math.gcd(int(num_channels), int(max_groups))
-    return nn.GroupNorm(groups, int(num_channels))
-
-
 class PatchToImages(nn.Module):
     """Gather a stacked map ``(batch, num_pixels, channels)`` into patch images.
 
@@ -199,31 +183,27 @@ class ResidualBlock(nn.Module):
         in_channels: int,
         out_channels: int,
         stride: int = 1,
-        norm_groups: int = 8,
         activation: str = "gelu",
     ) -> None:
         super().__init__()
 
         act = _ACTIVATIONS[activation]
 
-        self.conv1 = nn.Conv2d(in_channels, out_channels, 3, stride=stride, padding=1, bias=False)
-        self.norm1 = _group_norm(out_channels, norm_groups)
-        self.conv2 = nn.Conv2d(out_channels, out_channels, 3, padding=1, bias=False)
-        self.norm2 = _group_norm(out_channels, norm_groups)
+        self.conv1 = nn.Conv2d(in_channels, out_channels, 3, stride=stride, padding=1, bias=True)
+        self.conv2 = nn.Conv2d(out_channels, out_channels, 3, padding=1, bias=True)
         self.act = act()
 
         if stride != 1 or in_channels != out_channels:
-            self.shortcut: nn.Module = nn.Sequential(
-                nn.Conv2d(in_channels, out_channels, 1, stride=stride, bias=False),
-                _group_norm(out_channels, norm_groups),
+            self.shortcut: nn.Module = nn.Conv2d(
+                in_channels, out_channels, 1, stride=stride, bias=True
             )
         else:
             self.shortcut = nn.Identity()
 
     def forward(self, x: Tensor) -> Tensor:
         identity = self.shortcut(x)
-        out = self.act(self.norm1(self.conv1(x)))
-        out = self.norm2(self.conv2(out))
+        out = self.act(self.conv1(x))
+        out = self.conv2(out)
         return self.act(out + identity)
 
 
@@ -251,7 +231,6 @@ class PatchResnetBackbone(nn.Module):
         num_stages: int = 3,
         blocks_per_stage: int = 2,
         downsample: bool = True,
-        norm_groups: int = 8,
         activation: str = "gelu",
     ) -> None:
         super().__init__()
@@ -272,8 +251,7 @@ class PatchResnetBackbone(nn.Module):
         self.out_channels = int(out_channels)
 
         self.stem = nn.Sequential(
-            nn.Conv2d(in_channels, width, 3, padding=1, bias=False),
-            _group_norm(width, norm_groups),
+            nn.Conv2d(in_channels, width, 3, padding=1, bias=True),
             act(),
         )
 
@@ -291,7 +269,6 @@ class PatchResnetBackbone(nn.Module):
                     in_stage_channels,
                     stage_channels,
                     stride=stride,
-                    norm_groups=norm_groups,
                     activation=activation,
                 )
             ]
@@ -299,7 +276,6 @@ class PatchResnetBackbone(nn.Module):
                 ResidualBlock(
                     stage_channels,
                     stage_channels,
-                    norm_groups=norm_groups,
                     activation=activation,
                 )
                 for _ in range(blocks_per_stage - 1)
@@ -307,7 +283,9 @@ class PatchResnetBackbone(nn.Module):
             stages.append(nn.Sequential(*blocks))
 
         self.stages = nn.ModuleList(stages)
-        self.final = nn.Conv2d(width * (2 ** (num_stages - 1)), out_channels, kernel_size=1)
+        self.final = nn.Conv2d(
+            width * (2 ** (num_stages - 1)), out_channels, kernel_size=1, bias=True
+        )
 
     def forward(self, x: Tensor) -> Tensor:
         if x.ndim != 5:
@@ -373,7 +351,6 @@ class PatchCnnResnet(BaseNetwork):
         downsample: bool = True,
         scaler: bool = True,
         scaler_per_sample: bool = True,
-        norm_groups: int = 8,
         activation: str = "gelu",
     ) -> None:
         super().__init__()
@@ -462,7 +439,6 @@ class PatchCnnResnet(BaseNetwork):
             num_stages=num_stages,
             blocks_per_stage=blocks_per_stage,
             downsample=downsample,
-            norm_groups=norm_groups,
             activation=activation,
         )
         self.pooler = PatchAveragePool(self.num_patches)

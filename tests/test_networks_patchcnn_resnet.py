@@ -151,7 +151,7 @@ def test_patches_are_encoded_independently() -> None:
     with torch.no_grad():
         together = model.backbone(patches)
         alone = model.backbone(patches[:, :1])
-    # GroupNorm normalises per patch/sample, so a patch sees no other patch.
+    # The CNN folds patches into the batch axis, so a patch sees no other patch.
     torch.testing.assert_close(together[:, :1], alone)
 
 
