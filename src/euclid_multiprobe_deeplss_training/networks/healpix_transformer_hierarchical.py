@@ -62,6 +62,9 @@ class TransformerBlock(nn.Module):
     """
     Standard transformer block over a sequence.
 
+    No normalisation is applied: the residual additions act on the raw
+    activations, so their scale and mean are preserved.
+
     Input:
         x: (B_like, S, D)
 
@@ -74,31 +77,24 @@ class TransformerBlock(nn.Module):
     def __init__(self, dim, num_heads, mlp_ratio=4):
         super().__init__()
 
-        self.norm1 = nn.LayerNorm(dim)
-
         self.attn = nn.MultiheadAttention(
             embed_dim=dim,
             num_heads=num_heads,
             batch_first=True,
         )
 
-        self.norm2 = nn.LayerNorm(dim)
         self.mlp = MLP(dim, mlp_ratio)
 
     def forward(self, x):
-        shortcut = x
-
-        x_norm = self.norm1(x)
-
         attn_out, _ = self.attn(
-            x_norm,
-            x_norm,
-            x_norm,
+            x,
+            x,
+            x,
             need_weights=False,
         )
 
-        x = shortcut + attn_out
-        x = x + self.mlp(self.norm2(x))
+        x = x + attn_out
+        x = x + self.mlp(x)
 
         return x
 
@@ -217,6 +213,9 @@ class NestedPatchMerge4(nn.Module):
         4 * in_dim -> out_dim
 
     The value of out_dim depends on the channel growth strategy.
+
+    No normalisation is applied: the concatenated children feed the linear
+    reduction directly, so their amplitude is preserved.
     """
 
     def __init__(self, in_dim, out_dim):
@@ -225,7 +224,6 @@ class NestedPatchMerge4(nn.Module):
         self.in_dim = in_dim
         self.out_dim = out_dim
 
-        self.norm = nn.LayerNorm(4 * in_dim)
         self.reduction = nn.Linear(4 * in_dim, out_dim)
 
     def forward(self, x):
@@ -259,7 +257,6 @@ class NestedPatchMerge4(nn.Module):
         #   (B, N, 4, 4, 4D)
         x = x.contiguous().reshape(*prefix_shape, 4 * self.in_dim)
 
-        x = self.norm(x)
         x = self.reduction(x)
 
         return x
@@ -410,7 +407,6 @@ class NestedHierarchicalLocalWindowTransformer(nn.Module):
             ]
         )
 
-        self.norm = nn.LayerNorm(final_dim)
         self.head = nn.Linear(final_dim, embed_dim)
 
     def forward(self, x):
@@ -480,8 +476,6 @@ class NestedHierarchicalLocalWindowTransformer(nn.Module):
         # Apply final global attention over N tokens.
         for block in self.global_blocks:
             x = block(x)
-
-        x = self.norm(x)
 
         # Pool over the N basic patches:
         #
