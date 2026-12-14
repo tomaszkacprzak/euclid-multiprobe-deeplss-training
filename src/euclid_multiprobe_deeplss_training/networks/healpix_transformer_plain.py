@@ -93,18 +93,20 @@ class BiasedSelfAttention(nn.Module):
 
 
 class BiasedTransformerBlock(nn.Module):
-    """Pre-norm transformer block whose self-attention takes an additive bias."""
+    """Transformer block whose self-attention takes an additive bias.
+
+    No normalisation is applied: the residual additions act on the raw
+    activations, so their scale and mean are preserved.
+    """
 
     def __init__(self, dim, num_heads, mlp_ratio=4):
         super().__init__()
-        self.norm1 = nn.LayerNorm(dim)
         self.attn = BiasedSelfAttention(dim, num_heads)
-        self.norm2 = nn.LayerNorm(dim)
         self.mlp = MLP(dim, mlp_ratio)
 
     def forward(self, x, bias):
-        x = x + self.attn(self.norm1(x), bias)
-        return x + self.mlp(self.norm2(x))
+        x = x + self.attn(x, bias)
+        return x + self.mlp(x)
 
 
 class AngularBiasTransformer(nn.Module):
@@ -145,12 +147,14 @@ class TargetQueryDecoderHead(nn.Module):
 
         memory (B, T, dim) -> predictions (B, num_targets)
 
-    1. cross-attention from the queries to the tokens. Queries and keys are layer-normalised; the values are
-       not, and neither are the tokens before the head, so the token amplitudes reach the pooled vectors
+    No normalisation is applied anywhere, so the token amplitudes keep their raw scale and mean all the
+    way to the pooled vectors and the readout.
+
+    1. cross-attention from the queries to the tokens
     2. self-attention among the target queries. It comes after the cross-attention so that it mixes
        input-dependent states: in a single layer, DETR's self-attention-first order would only mix the
        constant learned queries
-    3. MLP, then one scalar readout per target, without a final norm for the same reason as in 1
+    3. MLP, then one scalar readout per target
     """
 
     def __init__(self, dim, num_targets, num_heads, mlp_ratio=4):
@@ -158,14 +162,10 @@ class TargetQueryDecoderHead(nn.Module):
         self.queries = nn.Parameter(torch.empty(1, num_targets, dim))
         nn.init.trunc_normal_(self.queries, std=0.02)
 
-        self.query_norm = nn.LayerNorm(dim)
-        self.key_norm = nn.LayerNorm(dim)
         self.cross_attention = nn.MultiheadAttention(dim, num_heads, batch_first=True)
 
-        self.self_attention_norm = nn.LayerNorm(dim)
         self.self_attention = nn.MultiheadAttention(dim, num_heads, batch_first=True)
 
-        self.mlp_norm = nn.LayerNorm(dim)
         self.mlp = MLP(dim, mlp_ratio)
 
         # one Linear(dim, 1) per target, evaluated in one einsum
@@ -176,14 +176,13 @@ class TargetQueryDecoderHead(nn.Module):
     def forward(self, memory):
         queries = self.queries.expand(memory.shape[0], -1, -1)
 
-        attended, _ = self.cross_attention(self.query_norm(queries), self.key_norm(memory), memory, need_weights=False)
+        attended, _ = self.cross_attention(queries, memory, memory, need_weights=False)
         queries = queries + attended
 
-        normed = self.self_attention_norm(queries)
-        attended, _ = self.self_attention(normed, normed, normed, need_weights=False)
+        attended, _ = self.self_attention(queries, queries, queries, need_weights=False)
         queries = queries + attended
 
-        queries = queries + self.mlp(self.mlp_norm(queries))
+        queries = queries + self.mlp(queries)
         return torch.einsum("btd,td->bt", queries, self.output_weight) + self.output_bias
 
 ########################################################################################
@@ -201,7 +200,7 @@ class HealpixPlainVisionTransformer(BaseNetwork):
 
     1. scaler: per-channel running standardisation, as in the nested transformer
     2. stem: a small CNN turns every 64-pixel NEST window (8x8 pixels, one pixel at nside / 8) into one token
-    3. transformer: `depth` pre-norm blocks at a constant token count with residual connections; attention gets
+    3. transformer: `depth` residual blocks at a constant token count with residual connections; attention gets
        a per-head bias from the angular separation of the token centres, computed once here
     4. head: one learned query per target with cross-attention, query self-attention and an MLP
 
