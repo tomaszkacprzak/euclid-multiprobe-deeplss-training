@@ -28,10 +28,17 @@ from .common import RunningAvgStdScaler
 
 LOGGER = logger.get_logger(__file__)
 
-class MeanLastDim(nn.Module):
+class MeanOverPixels(nn.Module):
+    """Global average pooling over the HEALPix pixels.
+
+    DeepSphere layers use the ``(batch, pixels, features)`` layout, so the pixel
+    axis is ``dim=1``: ``(batch, pixels, features) -> (batch, features)``. The
+    result is invariant to the pixel ordering and independent of the footprint
+    size.
+    """
 
     def forward(self, x):
-        return x.mean(dim=-1)          # removes last dim
+        return x.mean(dim=1)
 
 
 def _stack_channels(inputs: list[torch.Tensor]) -> torch.Tensor:
@@ -57,9 +64,9 @@ class ResnetDeepSphereRegressor(HealpyGCNN, BaseNetwork):
     subclasses both :class:`deepsphere.HealpyGCNN` (the graph-convolution
     container) and :class:`BaseNetwork` (the training interface). The layer
     stack starts with the per-channel :class:`RunningAvgStdScaler` used by the
-    other map encoders and ends in ``Flatten -> LayerNorm ->
-    Linear(embed_dim)``, so ``forward`` returns an ``(batch_size, embed_dim)``
-    embedding.
+    other map encoders and ends in ``MeanOverPixels -> Linear(embed_dim)``
+    (global average pooling over the pixels of the last feature map), so
+    ``forward`` returns an ``(batch_size, embed_dim)`` embedding.
     """
 
     def __init__(
@@ -179,10 +186,12 @@ class ResnetDeepSphereRegressor(HealpyGCNN, BaseNetwork):
                 )
             )
 
-        # Regression head straight from filters to features
-        # Mean over feature map is on purpose: for cosmo maps we want to have permutation-invariant ops.
-        layers.append(MeanLastDim())
-        layers.append(nn.Linear(n_filters, embed_dim))
+        # Regression head straight from filters to features.
+        # Averaging the final feature map over its pixels is on purpose: for cosmo maps we want
+        # permutation-invariant ops. The pooled vector has the channel count of the last graph
+        # layer, ``current_filters`` (= n_filters * 2**downsampling_layers), not ``n_filters``.
+        layers.append(MeanOverPixels())
+        layers.append(nn.Linear(current_filters, self.embed_dim))
 
 
         #
