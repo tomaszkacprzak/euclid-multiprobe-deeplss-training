@@ -30,10 +30,10 @@ class FeedForward(nn.Module):
         super().__init__()
 
         self.net = nn.Sequential(
-            nn.Linear(dim, hidden_dim),
+            nn.Linear(dim, hidden_dim, bias=True),
             nn.GELU(),
             nn.Dropout(dropout),
-            nn.Linear(hidden_dim, dim),
+            nn.Linear(hidden_dim, dim, bias=True),
             nn.Dropout(dropout),
         )
 
@@ -43,7 +43,10 @@ class FeedForward(nn.Module):
 
 class ShiftedWindowBlock1D(nn.Module):
     """
-    Pre-norm 1D transformer block with local window attention.
+    1D transformer block with local window attention.
+
+    No normalisation is applied: the residual additions act on the raw
+    activations, so their scale and mean information is preserved.
 
     Input/output:
         x: [batch_size, sequence_length, embedding_dim]
@@ -83,18 +86,15 @@ class ShiftedWindowBlock1D(nn.Module):
         self.window_size = window_size
         self.shift_size = shift_size
 
-        self.norm1 = nn.LayerNorm(dim)
-
         self.attention = nn.MultiheadAttention(
             embed_dim=dim,
             num_heads=num_heads,
             dropout=attention_dropout,
+            bias=True,
             batch_first=True,
         )
 
         self.attention_output_dropout = nn.Dropout(dropout)
-
-        self.norm2 = nn.LayerNorm(dim)
 
         self.feed_forward = FeedForward(
             dim=dim,
@@ -207,13 +207,11 @@ class ShiftedWindowBlock1D(nn.Module):
         return x[:, left_pad : left_pad + length, :]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # Pre-norm attention residual.
-        x = x + self.attention_output_dropout(
-            self._window_attention(self.norm1(x))
-        )
+        # Attention residual, without any pre-norm.
+        x = x + self.attention_output_dropout(self._window_attention(x))
 
-        # Pre-norm feed-forward residual.
-        x = x + self.feed_forward(self.norm2(x))
+        # Feed-forward residual, without any pre-norm.
+        x = x + self.feed_forward(x)
 
         return x
 
@@ -271,26 +269,23 @@ class TargetQueryCrossAttentionHead(nn.Module):
         )
         nn.init.trunc_normal_(self.target_queries, std=0.02)
 
-        # Pre-norm cross-attention. The queries provide Q, while the encoded
-        # correlation sequence provides both K and V.
-        self.query_norm = nn.LayerNorm(dim)
-        self.memory_norm = nn.LayerNorm(dim)
+        # Cross-attention. The queries provide Q, while the encoded
+        # correlation sequence provides both K and V. No pre-norm is applied.
         self.cross_attention = nn.MultiheadAttention(
             embed_dim=dim,
             num_heads=num_heads,
             dropout=attention_dropout,
+            bias=True,
             batch_first=True,
         )
         self.attention_output_dropout = nn.Dropout(dropout)
 
         # A decoder-style FFN refines each target representation independently.
-        self.feed_forward_norm = nn.LayerNorm(dim)
         self.feed_forward = FeedForward(
             dim=dim,
             hidden_dim=int(dim * mlp_ratio),
             dropout=dropout,
         )
-        self.output_norm = nn.LayerNorm(dim)
 
         # Target-specific scalar readout. This is equivalent to giving every
         # target its own Linear(dim, 1), but is evaluated in one einsum.
@@ -319,20 +314,16 @@ class TargetQueryCrossAttentionHead(nn.Module):
 
         # expand creates a view; it does not duplicate the learned parameters.
         queries = self.target_queries.expand(batch_size, -1, -1)
-        normalized_memory = self.memory_norm(memory)
 
         attended, _ = self.cross_attention(
-            query=self.query_norm(queries),
-            key=normalized_memory,
-            value=normalized_memory,
+            query=queries,
+            key=memory,
+            value=memory,
             need_weights=False,
         )
 
         queries = queries + self.attention_output_dropout(attended)
-        queries = queries + self.feed_forward(
-            self.feed_forward_norm(queries)
-        )
-        queries = self.output_norm(queries)
+        queries = queries + self.feed_forward(queries)
 
         # [B, T, D] x [T, D] -> [B, T]
         predictions = torch.einsum(
@@ -398,6 +389,7 @@ class ShiftedWindowTransformerRegressor(nn.Module):
         self.input_projection = nn.Linear(
             input_channels,
             inner_embed_dim,
+            bias=True,
         )
 
         # Absolute position information. This is useful because window
@@ -432,8 +424,6 @@ class ShiftedWindowTransformerRegressor(nn.Module):
                 for block_index in range(depth)
             ]
         )
-
-        self.final_norm = nn.LayerNorm(inner_embed_dim)
 
         # Replace global mean pooling with one learned query per regression
         # target. Every target can attend to a different subset of the full
@@ -482,8 +472,6 @@ class ShiftedWindowTransformerRegressor(nn.Module):
 
         for block in self.blocks:
             x = block(x)
-
-        x = self.final_norm(x)
 
         # One learned query per target performs global cross-attention over
         # all sequence positions. No mean/single-vector pooling is used.
