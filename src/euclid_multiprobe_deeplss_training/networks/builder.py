@@ -50,6 +50,19 @@ def build_encoder(encoder_name: str,
         LOGGER.info(f"  num_input_maps: {num_input_maps}, embed_dim: {embed_dim}")
         LOGGER.info(f"  encoder_args: {constructor_args}")
 
+    elif encoder_name == "nested_transformer_plain":
+
+        # predicts the targets directly, so embed_dim and nside_down are not used
+        from .healpix_transformer_plain import HealpixPlainVisionTransformer
+        model = HealpixPlainVisionTransformer(
+            batch_size=batch_size,
+            spins=physics_model.maps_spins,
+            num_pixels=num_pixels,
+            nside=nside,
+            indices=indices,
+            num_targets=physics_model.num_targets,
+            **(encoder_args or {}),
+        )
 
 
     elif encoder_name == "corrs_transformer":
@@ -118,19 +131,6 @@ def build_encoder(encoder_name: str,
         LOGGER.info(f"  encoder_args: {constructor_args}")
 
 
-    elif encoder_name == "nested_transformer_plain":
-
-        # predicts the targets directly, so embed_dim and nside_down are not used
-        from .healpix_transformer_plain import HealpixPlainVisionTransformer
-        model = HealpixPlainVisionTransformer(
-            batch_size=batch_size,
-            spins=physics_model.maps_spins,
-            num_pixels=num_pixels,
-            nside=nside,
-            indices=indices,
-            num_targets=physics_model.num_targets,
-            **(encoder_args or {}),
-        )
 
 
     elif encoder_name == "patchcnn_resnet":
