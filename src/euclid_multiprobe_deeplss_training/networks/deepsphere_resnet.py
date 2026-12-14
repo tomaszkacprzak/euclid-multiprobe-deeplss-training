@@ -28,6 +28,11 @@ from .common import RunningAvgStdScaler
 
 LOGGER = logger.get_logger(__file__)
 
+class MeanLastDim(nn.Module):
+
+    def forward(self, x):
+        return x.mean(dim=-1)          # removes last dim
+
 
 def _stack_channels(inputs: list[torch.Tensor]) -> torch.Tensor:
     """Stack a list of ``(batch_size, num_pixels)`` maps into ``(batch_size, num_pixels, num_channels)``.
@@ -160,7 +165,7 @@ class ResnetDeepSphereRegressor(HealpyGCNN, BaseNetwork):
 
         # Chebyshev graph-convolution downsampling blocks.
         for _ in range(cheby_layers):
-            layers.append(healpy_layers.HealpyChebyshev(K=poly_degree, Fout=current_filters, activation=activation))
+            layers.append(healpy_layers.HealpyChebyshev(K=poly_degree, Fout=current_filters, activation=activation, use_bias=True))
             layers.append(nn.LayerNorm(current_filters))
             layers.append(healpy_layers.HealpyPseudoConv(p=1, Fout=current_filters, activation=activation))
 
@@ -170,19 +175,15 @@ class ResnetDeepSphereRegressor(HealpyGCNN, BaseNetwork):
                 healpy_layers.Healpy_ResidualLayer(
                     "CHEBY",
                     layer_kwargs={"K": poly_degree, "activation": activation, "use_bias": True},
-                    use_bn=True,
-                    bn_kwargs={},
-                    norm_type="layer_norm",
+                    use_bn=False,
                 )
             )
 
-        # Dense regression head: Flatten -> LayerNorm -> Dense(embed_dim).
-        # All dimensions are derived at construction time so no head components
-        # are created or initialized lazily during forward.
-        flattened_features = int(output_pixels * current_filters)
-        layers.append(nn.Flatten())
-        layers.append(nn.LayerNorm(flattened_features))
-        layers.append(nn.Linear(flattened_features, self.embed_dim))
+        # Regression head straight from filters to features
+        # Mean over feature map is on purpose: for cosmo maps we want to have permutation-invariant ops.
+        layers.append(MeanLastDim())
+        layers.append(nn.Linear(n_filters, embed_dim))
+
 
         #
         # graph network
