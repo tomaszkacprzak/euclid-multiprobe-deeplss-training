@@ -21,6 +21,7 @@ from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.nn.utils import clip_grad_norm_
 from torch.utils.data import DataLoader
 
+from .optimizer_recipes import build_optimizer_scheduler, resolve_optimizer_config
 from .plots import parameter_names_from_physics_model, plot_difference_file, plot_evaluation_file
 from .utils.config import Config, ConfigPaths, config_paths, load_config, load_pixel_file
 from .utils.logger import get_logger
@@ -443,13 +444,15 @@ def save_checkpoint(
     train_losses: list[float],
     val_losses: list[float],
     wandb_info: Mapping[str, Any] | None = None,
+    scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
 ) -> None:
-    """Save model, loss function, optimizer, config, loss history, and W&B resume metadata."""
+    """Save model, loss function, optimizer, scheduler, config, loss history, and W&B resume metadata."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
         "model_state_dict": _unwrap_parallel_module(model).state_dict(),
         "optimizer_state_dict": optimizer.state_dict(),
+        "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
         "step": step,
         "config": asdict(config) if isinstance(config, Config) else dict(config),
         "train_losses": train_losses,
@@ -501,17 +504,27 @@ def load_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
     device: torch.device | str,
+    scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
 ) -> tuple[int, list[float], list[float]]:
-    """Restore model/loss/optimizer state and return step plus loss histories.
+    """Restore model/loss/optimizer/scheduler state and return step plus loss histories.
 
     Iterable dataset stream position is not exactly restored during resume.
     Until a future dataset implementation supports deterministic seeking,
     for now restarting from a checkpoint restores model state, loss-function
-    state, optimizer state, and global-step/loss-history bookkeeping.
+    state, optimizer and scheduler state, and global-step/loss-history bookkeeping.
     """
     checkpoint = torch.load(Path(path), map_location=device)
     _unwrap_parallel_module(model).load_state_dict(checkpoint["model_state_dict"])
     optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+    scheduler_state = checkpoint.get("scheduler_state_dict")
+    if scheduler is not None:
+        if scheduler_state is not None:
+            scheduler.load_state_dict(scheduler_state)
+        else:
+            LOGGER.warning(
+                f"Checkpoint {path} has no scheduler state; the scheduler will start "
+                "from its initial state."
+            )
     LOGGER.info(f"Loaded checkpoint from {path} with step {checkpoint['step']}")
     return (
         int(checkpoint["step"]),
@@ -768,12 +781,18 @@ def train(
     # Every supported loss model owns ``encoder`` as a child module, so its
     # parameters are already returned by model_loss.parameters().  Adding the
     # encoder separately duplicates every encoder parameter in the optimizer.
-    optimizer = torch.optim.AdamW(
+    optimizer_config = resolve_optimizer_config(
+        config.training.get("optimizer"),
+        legacy_learning_rate=config.training.get("learning_rate"),
+        context="training",
+    )
+    optimizer, scheduler = build_optimizer_scheduler(
+        optimizer_config["recipe"],
+        optimizer_config["recipe_args"],
         model_loss.parameters(),
-        lr=config.training['learning_rate'],
-        weight_decay=1e-4,
     )
     LOGGER.info('Optimizer:\n' + str(optimizer) + '\n')
+    LOGGER.info('Scheduler:\n' + str(scheduler) + '\n')
 
 
     #
@@ -799,6 +818,7 @@ def train(
                 model_loss,
                 optimizer,
                 device,
+                scheduler=scheduler,
             )
             checkpoint_wandb_info = _wandb_info_from_checkpoint(config.training['resume_from_checkpoint'])
 
@@ -873,6 +893,8 @@ def train(
 
                 LOGGER.debug('Running optimizer step')
                 optimizer.step()
+                if scheduler is not None:
+                    scheduler.step()
 
                 #
                 # Step housekeeping
@@ -967,6 +989,7 @@ def train(
                             train_losses,
                             validation_losses,
                             active_wandb_info,
+                            scheduler=scheduler,
                         )
 
                     if run is not None:
@@ -1085,6 +1108,7 @@ def train(
             train_losses,
             validation_losses,
             active_wandb_info,
+            scheduler=scheduler,
         )
         if run is not None:
             wandb.log(
@@ -1101,7 +1125,14 @@ def train(
     if ddp_enabled and dist.is_initialized():
         dist.destroy_process_group()
 
-    return {"encoder": encoder, "step": step, "train_losses": train_losses, "validation_losses": validation_losses}
+    return {
+        "encoder": encoder,
+        "optimizer": optimizer,
+        "scheduler": scheduler,
+        "step": step,
+        "train_losses": train_losses,
+        "validation_losses": validation_losses,
+    }
 
 
 def train_from_config(
