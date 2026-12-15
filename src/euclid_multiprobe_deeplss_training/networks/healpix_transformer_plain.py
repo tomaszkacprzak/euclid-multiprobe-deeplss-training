@@ -91,22 +91,26 @@ class BiasedSelfAttention(nn.Module):
         x = F.scaled_dot_product_attention(q, k, v, attn_mask=bias.to(q.dtype))
         return self.proj(x.transpose(1, 2).reshape(batch_size, num_tokens, dim))
 
+NORMS = {
+    "layer": nn.LayerNorm,
+    "none": nn.Identity,
+    "rms": nn.RMSNorm,
+}
 
 class BiasedTransformerBlock(nn.Module):
-    """Transformer block whose self-attention takes an additive bias.
+    """Pre-norm transformer block whose self-attention takes an additive bias."""
 
-    No normalisation is applied: the residual additions act on the raw
-    activations, so their scale and mean are preserved.
-    """
-
-    def __init__(self, dim, num_heads, mlp_ratio=4):
+    def __init__(self, dim, num_heads, mlp_ratio=4, norm_type="layer"):
         super().__init__()
+        self.norm_type = norm_type
+        self.norm1 = NORMS[norm_type](dim)
         self.attn = BiasedSelfAttention(dim, num_heads)
+        self.norm2 = NORMS[norm_type](dim)
         self.mlp = MLP(dim, mlp_ratio)
 
     def forward(self, x, bias):
-        x = x + self.attn(x, bias)
-        return x + self.mlp(x)
+        x = x + self.attn(self.norm1(x), bias)
+        return x + self.mlp(self.norm2(x))
 
 
 class AngularBiasTransformer(nn.Module):
@@ -147,25 +151,31 @@ class TargetQueryDecoderHead(nn.Module):
 
         memory (B, T, dim) -> predictions (B, num_targets)
 
-    No normalisation is applied anywhere, so the token amplitudes keep their raw scale and mean all the
-    way to the pooled vectors and the readout.
-
-    1. cross-attention from the queries to the tokens
+    1. cross-attention from the queries to the tokens. Queries and keys are layer-normalised; the values are
+       not, and neither are the tokens before the head, so the token amplitudes reach the pooled vectors
     2. self-attention among the target queries. It comes after the cross-attention so that it mixes
        input-dependent states: in a single layer, DETR's self-attention-first order would only mix the
        constant learned queries
-    3. MLP, then one scalar readout per target
+    3. MLP, then one scalar readout per target, without a final norm for the same reason as in 1
     """
 
-    def __init__(self, dim, num_targets, num_heads, mlp_ratio=4):
+    def __init__(self, dim, num_targets, num_heads, mlp_ratio=4, norm_type="layer"):
+        
         super().__init__()
+
+        self.norm_type = norm_type
+        
         self.queries = nn.Parameter(torch.empty(1, num_targets, dim))
         nn.init.trunc_normal_(self.queries, std=0.02)
 
+        self.query_norm = NORMS[norm_type](dim)
+        self.key_norm = NORMS[norm_type](dim)
         self.cross_attention = nn.MultiheadAttention(dim, num_heads, batch_first=True)
 
+        self.self_attention_norm = NORMS[norm_type](dim)
         self.self_attention = nn.MultiheadAttention(dim, num_heads, batch_first=True)
 
+        self.mlp_norm = NORMS[norm_type](dim)
         self.mlp = MLP(dim, mlp_ratio)
 
         # one Linear(dim, 1) per target, evaluated in one einsum
@@ -176,13 +186,14 @@ class TargetQueryDecoderHead(nn.Module):
     def forward(self, memory):
         queries = self.queries.expand(memory.shape[0], -1, -1)
 
-        attended, _ = self.cross_attention(queries, memory, memory, need_weights=False)
+        attended, _ = self.cross_attention(self.query_norm(queries), self.key_norm(memory), memory, need_weights=False)
         queries = queries + attended
 
-        attended, _ = self.self_attention(queries, queries, queries, need_weights=False)
+        normed = self.self_attention_norm(queries)
+        attended, _ = self.self_attention(normed, normed, normed, need_weights=False)
         queries = queries + attended
 
-        queries = queries + self.mlp(queries)
+        queries = queries + self.mlp(self.mlp_norm(queries))
         return torch.einsum("btd,td->bt", queries, self.output_weight) + self.output_bias
 
 ########################################################################################
@@ -200,7 +211,7 @@ class HealpixPlainVisionTransformer(BaseNetwork):
 
     1. scaler: per-channel running standardisation, as in the nested transformer
     2. stem: a small CNN turns every 64-pixel NEST window (8x8 pixels, one pixel at nside / 8) into one token
-    3. transformer: `depth` residual blocks at a constant token count with residual connections; attention gets
+    3. transformer: `depth` pre-norm blocks at a constant token count with residual connections; attention gets
        a per-head bias from the angular separation of the token centres, computed once here
     4. head: one learned query per target with cross-attention, query self-attention and an MLP
 
@@ -226,6 +237,7 @@ class HealpixPlainVisionTransformer(BaseNetwork):
         num_heads=8,
         mlp_ratio=4,
         stem_channels=64,
+        norm_type="layer", # "layer", "none", "rms"
         length_scales_deg=(1.0, 30.0),
     ):
         super().__init__()
@@ -247,6 +259,7 @@ class HealpixPlainVisionTransformer(BaseNetwork):
         if not np.array_equal(windows, token_ids[:, None] * TOKEN_PIXELS + np.arange(TOKEN_PIXELS)):
             raise ValueError("indices must list complete 64-pixel NEST windows, each in ascending order")
 
+        # constants
         self.batch_size = batch_size
         self.nside = nside
         self.num_pixels = num_pixels
@@ -254,19 +267,20 @@ class HealpixPlainVisionTransformer(BaseNetwork):
         self.num_tokens = len(token_ids)
         self.token_ids = token_ids
         self.embed_dim = num_targets
-
+        self.norm_type = norm_type
+        
         # angular separation of the token centres, computed once and reused by every forward pass
         centres = np.stack(hp.pix2vec(nside // 8, token_ids, nest=True), axis=-1)                        # (T, 3)
         separation = np.arccos(np.clip(centres @ centres.T, -1.0, 1.0))
         np.fill_diagonal(separation, 0.0)
 
+        # components
         self.scaler = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True, name="scaler_healpix_vit")
         self.stem = NestedWindowConvStem(self.num_channels, dim, stem_channels)
-        self.transformer = AngularBiasTransformer(
-            dim, depth, num_heads, mlp_ratio, torch.from_numpy(separation).float(), length_scales_deg
-        )
-        self.head = TargetQueryDecoderHead(dim, num_targets, num_heads, mlp_ratio)
+        self.transformer = AngularBiasTransformer(dim, depth, num_heads, mlp_ratio, torch.from_numpy(separation).float(), length_scales_deg)
+        self.head = TargetQueryDecoderHead(dim, num_targets, num_heads, mlp_ratio, norm_type)
 
+        # full network
         self.set_trainable_sequence(
             nn.Sequential(
                 self.scaler,

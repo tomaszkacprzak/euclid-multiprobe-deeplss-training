@@ -15,6 +15,10 @@ import math
 import torch
 import torch.nn as nn
 
+import math
+import torch
+import torch.nn as nn
+
 
 def make_channel_dims(base_embed_dim, num_nested_levels, growth):
     """
@@ -56,14 +60,25 @@ def make_channel_dims(base_embed_dim, num_nested_levels, growth):
     return dims
 
 
+class MLP(nn.Module):
+    def __init__(self, dim, mlp_ratio=4):
+        super().__init__()
+
+        hidden_dim = dim * mlp_ratio
+
+        self.net = nn.Sequential(
+            nn.Linear(dim, hidden_dim),
+            nn.GELU(),
+            nn.Linear(hidden_dim, dim),
+        )
+
+    def forward(self, x):
+        return self.net(x)
 
 
 class TransformerBlock(nn.Module):
     """
     Standard transformer block over a sequence.
-
-    No normalisation is applied: the residual additions act on the raw
-    activations, so their scale and mean are preserved.
 
     Input:
         x: (B_like, S, D)
@@ -77,24 +92,31 @@ class TransformerBlock(nn.Module):
     def __init__(self, dim, num_heads, mlp_ratio=4):
         super().__init__()
 
+        self.norm1 = nn.LayerNorm(dim)
+
         self.attn = nn.MultiheadAttention(
             embed_dim=dim,
             num_heads=num_heads,
             batch_first=True,
         )
 
+        self.norm2 = nn.LayerNorm(dim)
         self.mlp = MLP(dim, mlp_ratio)
 
     def forward(self, x):
+        shortcut = x
+
+        x_norm = self.norm1(x)
+
         attn_out, _ = self.attn(
-            x,
-            x,
-            x,
+            x_norm,
+            x_norm,
+            x_norm,
             need_weights=False,
         )
 
-        x = x + attn_out
-        x = x + self.mlp(x)
+        x = shortcut + attn_out
+        x = x + self.mlp(self.norm2(x))
 
         return x
 
@@ -213,9 +235,6 @@ class NestedPatchMerge4(nn.Module):
         4 * in_dim -> out_dim
 
     The value of out_dim depends on the channel growth strategy.
-
-    No normalisation is applied: the concatenated children feed the linear
-    reduction directly, so their amplitude is preserved.
     """
 
     def __init__(self, in_dim, out_dim):
@@ -224,6 +243,7 @@ class NestedPatchMerge4(nn.Module):
         self.in_dim = in_dim
         self.out_dim = out_dim
 
+        self.norm = nn.LayerNorm(4 * in_dim)
         self.reduction = nn.Linear(4 * in_dim, out_dim)
 
     def forward(self, x):
@@ -257,6 +277,7 @@ class NestedPatchMerge4(nn.Module):
         #   (B, N, 4, 4, 4D)
         x = x.contiguous().reshape(*prefix_shape, 4 * self.in_dim)
 
+        x = self.norm(x)
         x = self.reduction(x)
 
         return x
@@ -407,6 +428,7 @@ class NestedHierarchicalLocalWindowTransformer(nn.Module):
             ]
         )
 
+        self.norm = nn.LayerNorm(final_dim)
         self.head = nn.Linear(final_dim, embed_dim)
 
     def forward(self, x):
@@ -477,6 +499,8 @@ class NestedHierarchicalLocalWindowTransformer(nn.Module):
         for block in self.global_blocks:
             x = block(x)
 
+        x = self.norm(x)
+
         # Pool over the N basic patches:
         #
         #   (B, N, final_dim) -> (B, final_dim)
@@ -489,15 +513,6 @@ class NestedHierarchicalLocalWindowTransformer(nn.Module):
 
         return x
 
-class FlatToNested(nn.Module):
-    def __init__(self, nested_shape):
-        super().__init__()
-        self.nested_shape = nested_shape
-
-    def forward(self, x):
-        # dimensions: (batch_size, num_channels, num_top_level_tokens, *nested_shape)
-        return x.movedim(2, 1).contiguous().reshape(x.shape[0], *self.nested_shape)
-
 
 ########################################################################################
 ########################################################################################
@@ -509,7 +524,18 @@ class FlatToNested(nn.Module):
 ########################################################################################
 ########################################################################################
 
-class HealpixNestedHierarchicalLocalWindowTransformer(BaseNetwork):
+
+class FlatToNested(nn.Module):
+    def __init__(self, nested_shape):
+        super().__init__()
+        self.nested_shape = nested_shape
+
+    def forward(self, x):
+        # dimensions: (batch_size, num_channels, num_top_level_tokens, *nested_shape)
+        return x.movedim(2, 1).contiguous().reshape(x.shape[0], *self.nested_shape)
+
+
+class HealpixNestedHierarchicalLocalWindowTransformer(nn.Module):
 
     def __init__(self, batch_size, spins, num_pixels, nside, nside_down, num_input_maps, **kwargs):
 
@@ -539,18 +565,16 @@ class HealpixNestedHierarchicalLocalWindowTransformer(BaseNetwork):
 
         # nn modules
         self.transformer = NestedHierarchicalLocalWindowTransformer(num_nested_levels=self.num_nested_levels, in_channels=self.num_channels, **kwargs)
-        self.scaler = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True, name="scaler_healpix_transformer")
+        self.scaler = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True)
         self.nester = FlatToNested(nested_shape=self.nested_shape)
 
         self.embed_dim = self.transformer.embed_dim
-        self.set_trainable_sequence(
-            nn.Sequential(
-                self.scaler,
-                self.nester,
-                self.transformer,
-            ),
-            (self.batch_size, self.num_pixels, self.num_channels),
+        self.trainable_sequence = nn.Sequential(
+            self.scaler,
+            self.nester,
+            self.transformer,
         )
+        self.trainable_input_shape = (self.batch_size, self.num_pixels, self.num_channels)
 
         LOGGER.debug(f"created HealpixNestedHierarchicalLocalWindowTransformer with nside={nside} nside_down={nside_down} num_pixels={num_pixels}")
         LOGGER.debug(f" -- spins={spins}")
@@ -574,4 +598,3 @@ class HealpixNestedHierarchicalLocalWindowTransformer(BaseNetwork):
         x_stacked = torch.stack(x_stacked, dim=-1)
 
         return self.trainable_sequence(x_stacked)
-

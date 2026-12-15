@@ -22,6 +22,9 @@ OptimizerRecipe = Callable[
 _DEFAULT_WEIGHT_DECAY = 1e-4
 _MISSING = object()
 
+from .utils.logger import get_logger
+LOGGER = get_logger(__file__)
+
 
 def _constant_schedule(_step: int) -> float:
     """Return a constant multiplicative factor of one for every step."""
@@ -87,6 +90,9 @@ def _basic_recipe(
     learning_rate, weight_decay = _optimizer_args(args, "basic")
     optimizer = torch.optim.AdamW(parameters, lr=learning_rate, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_constant_schedule)
+
+    LOGGER.info(f"Basic scheduler created with constant learning_rate={learning_rate}, weight_decay={weight_decay}")
+
     return optimizer, scheduler
 
 
@@ -130,6 +136,9 @@ def _cosine_schedule_recipe(
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
         optimizer, T_max=t_max, eta_min=eta_min,
     )
+
+    LOGGER.info(f"CosineAnnealingLR scheduler created with t_max={t_max}, eta_min={eta_min}, learning_rate={learning_rate}, weight_decay={weight_decay}")
+
     return optimizer, scheduler
 
 

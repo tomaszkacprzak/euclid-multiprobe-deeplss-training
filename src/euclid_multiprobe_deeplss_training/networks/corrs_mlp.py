@@ -11,6 +11,8 @@ from euclid_multiprobe_deeplss_training.utils import logger
 from .base_network import BaseNetwork
 from .common import RunningAvgStdScaler
 
+from torch.nn.utils.parametrizations import weight_norm
+
 LOGGER = logger.get_logger(__file__)
 
 def get_footprint_indices(indices, L, R):
@@ -40,6 +42,7 @@ class MLPRegressor(nn.Module):
         num_hidden_layers: int,
         hidden_dim: int,
         dropout: float = 0.0,
+        use_weight_norm: bool = False,
     ) -> None:
         super().__init__()
 
@@ -61,7 +64,10 @@ class MLPRegressor(nn.Module):
         dims = [input_dim] + [hidden_dim] * num_hidden_layers + [output_dim]
         layers: list[nn.Module] = []
         for layer_index in range(len(dims) - 1):
-            layers.append(nn.Linear(dims[layer_index], dims[layer_index + 1]))
+            linear = nn.Linear(dims[layer_index], dims[layer_index + 1])
+            if use_weight_norm:
+                linear = weight_norm(linear)
+            layers.append(linear)
             is_last = layer_index == len(dims) - 2
             if not is_last:
                 layers.append(nn.ReLU())
@@ -121,6 +127,7 @@ class CorrsMLP(BaseNetwork):
         num_hidden_layers: int = 2,
         hidden_dim: int = 256,
         dropout: float = 0.0,
+        use_weight_norm: bool = False,
         scaler: str = "none",  # "none", "asinh"
         weighted_correlations: bool = True,
     ) -> None:
@@ -140,6 +147,7 @@ class CorrsMLP(BaseNetwork):
         self.num_hidden_layers = int(num_hidden_layers)
         self.hidden_dim = int(hidden_dim)
         self.dropout = float(dropout)
+        self.use_weight_norm = use_weight_norm
 
         self.nside = nside
         self.nside_down = nside_down
@@ -198,6 +206,7 @@ class CorrsMLP(BaseNetwork):
             num_hidden_layers=self.num_hidden_layers,
             hidden_dim=self.hidden_dim,
             dropout=self.dropout,
+            use_weight_norm=self.use_weight_norm,
         )
 
         # finalize trainable sequence
@@ -218,7 +227,7 @@ class CorrsMLP(BaseNetwork):
         LOGGER.info(f" -- input shape {self.trainable_input_shape}")
         LOGGER.info(f" -- spins={self.spins}")
         LOGGER.info(f" -- num_corrs={self.num_corrs} num_channel_pairs={self.num_channel_pairs}")
-        LOGGER.info(f" -- embed_dim={self.embed_dim} num_hidden_layers={self.num_hidden_layers} hidden_dim={self.hidden_dim} dropout={self.dropout}")
+        LOGGER.info(f" -- embed_dim={self.embed_dim} num_hidden_layers={self.num_hidden_layers} hidden_dim={self.hidden_dim} dropout={self.dropout} use_weight_norm={self.use_weight_norm}")
         LOGGER.info(f" -- scaler={scaler}")
 
     def forward(self, maps, weights) -> torch.Tensor:

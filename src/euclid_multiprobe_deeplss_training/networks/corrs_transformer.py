@@ -9,7 +9,6 @@ import torch
 import torch.nn.functional as F
 from nestcorr.nestcorr import NestcorrFastFootprint
 from nestcorr.pairs import get_pairs_filename
-from .base_network import BaseNetwork
 from .common import RunningAvgStdScaler
 from torch import Tensor, nn
 
@@ -17,8 +16,7 @@ from euclid_multiprobe_deeplss_training.utils import logger
 LOGGER = logger.get_logger(__file__)
 
 
-
-
+NORM_OPS = {"layer": nn.LayerNorm, "rms": nn.RMSNorm}
 
 class FeedForward(nn.Module):
     def __init__(
@@ -30,10 +28,10 @@ class FeedForward(nn.Module):
         super().__init__()
 
         self.net = nn.Sequential(
-            nn.Linear(dim, hidden_dim, bias=True),
+            nn.Linear(dim, hidden_dim),
             nn.GELU(),
             nn.Dropout(dropout),
-            nn.Linear(hidden_dim, dim, bias=True),
+            nn.Linear(hidden_dim, dim),
             nn.Dropout(dropout),
         )
 
@@ -43,10 +41,7 @@ class FeedForward(nn.Module):
 
 class ShiftedWindowBlock1D(nn.Module):
     """
-    1D transformer block with local window attention.
-
-    No normalisation is applied: the residual additions act on the raw
-    activations, so their scale and mean information is preserved.
+    Pre-norm 1D transformer block with local window attention.
 
     Input/output:
         x: [batch_size, sequence_length, embedding_dim]
@@ -86,15 +81,18 @@ class ShiftedWindowBlock1D(nn.Module):
         self.window_size = window_size
         self.shift_size = shift_size
 
+        self.norm1 = nn.LayerNorm(dim)
+
         self.attention = nn.MultiheadAttention(
             embed_dim=dim,
             num_heads=num_heads,
             dropout=attention_dropout,
-            bias=True,
             batch_first=True,
         )
 
         self.attention_output_dropout = nn.Dropout(dropout)
+
+        self.norm2 = nn.LayerNorm(dim)
 
         self.feed_forward = FeedForward(
             dim=dim,
@@ -207,11 +205,13 @@ class ShiftedWindowBlock1D(nn.Module):
         return x[:, left_pad : left_pad + length, :]
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # Attention residual, without any pre-norm.
-        x = x + self.attention_output_dropout(self._window_attention(x))
+        # Pre-norm attention residual.
+        x = x + self.attention_output_dropout(
+            self._window_attention(self.norm1(x))
+        )
 
-        # Feed-forward residual, without any pre-norm.
-        x = x + self.feed_forward(x)
+        # Pre-norm feed-forward residual.
+        x = x + self.feed_forward(self.norm2(x))
 
         return x
 
@@ -239,8 +239,12 @@ class TargetQueryCrossAttentionHead(nn.Module):
         mlp_ratio: float = 4.0,
         dropout: float = 0.0,
         attention_dropout: float = 0.0,
+        norm_type: str = "layer", # "layer", "rms"
     ) -> None:
         super().__init__()
+
+        if norm_type not in ["layer", "rms"]:
+            raise ValueError(f"norm_type must be 'layer' or 'rms', got {norm_type}")
 
         if dim < 1:
             raise ValueError("dim must be positive")
@@ -269,23 +273,26 @@ class TargetQueryCrossAttentionHead(nn.Module):
         )
         nn.init.trunc_normal_(self.target_queries, std=0.02)
 
-        # Cross-attention. The queries provide Q, while the encoded
-        # correlation sequence provides both K and V. No pre-norm is applied.
+        # Pre-norm cross-attention. The queries provide Q, while the encoded
+        # correlation sequence provides both K and V.
+        self.query_norm = NORM_OPS[norm_type](dim)
+        self.memory_norm = NORM_OPS[norm_type](dim)
         self.cross_attention = nn.MultiheadAttention(
             embed_dim=dim,
             num_heads=num_heads,
             dropout=attention_dropout,
-            bias=True,
             batch_first=True,
         )
         self.attention_output_dropout = nn.Dropout(dropout)
 
         # A decoder-style FFN refines each target representation independently.
+        self.feed_forward_norm = NORM_OPS[norm_type](dim)
         self.feed_forward = FeedForward(
             dim=dim,
             hidden_dim=int(dim * mlp_ratio),
             dropout=dropout,
         )
+        self.output_norm = NORM_OPS[norm_type](dim)
 
         # Target-specific scalar readout. This is equivalent to giving every
         # target its own Linear(dim, 1), but is evaluated in one einsum.
@@ -314,16 +321,20 @@ class TargetQueryCrossAttentionHead(nn.Module):
 
         # expand creates a view; it does not duplicate the learned parameters.
         queries = self.target_queries.expand(batch_size, -1, -1)
+        normalized_memory = self.memory_norm(memory)
 
         attended, _ = self.cross_attention(
-            query=queries,
-            key=memory,
-            value=memory,
+            query=self.query_norm(queries),
+            key=normalized_memory,
+            value=normalized_memory,
             need_weights=False,
         )
 
         queries = queries + self.attention_output_dropout(attended)
-        queries = queries + self.feed_forward(queries)
+        queries = queries + self.feed_forward(
+            self.feed_forward_norm(queries)
+        )
+        queries = self.output_norm(queries)
 
         # [B, T, D] x [T, D] -> [B, T]
         predictions = torch.einsum(
@@ -349,7 +360,7 @@ class ShiftedWindowTransformerRegressor(nn.Module):
         self,
         input_channels: int,
         embed_dim: int,
-        max_length: int,
+        sequence_length: int,
         inner_embed_dim: int = 32,
         depth: int = 6,
         num_heads: int = 8,
@@ -357,9 +368,13 @@ class ShiftedWindowTransformerRegressor(nn.Module):
         mlp_ratio: float = 4.0,
         dropout: float = 0.1,
         attention_dropout: float = 0.0,
+        norm_type: str = "rms", # "layer", "rms"
         device: torch.device | str | None = None,
     ) -> None:
         super().__init__()
+
+        if norm_type not in ["layer", "rms"]:
+            raise ValueError(f"norm_type must be 'layer' or 'rms', got {norm_type}")
 
         if input_channels < 1:
             raise ValueError("input_channels must be positive")
@@ -367,8 +382,8 @@ class ShiftedWindowTransformerRegressor(nn.Module):
         if embed_dim < 1:
             raise ValueError("embed_dim must be positive")
 
-        if max_length < 1:
-            raise ValueError("max_length must be positive")
+        if sequence_length < 1:
+            raise ValueError("sequence_length must be positive")
 
         if depth < 1:
             raise ValueError("depth must be positive")
@@ -379,7 +394,7 @@ class ShiftedWindowTransformerRegressor(nn.Module):
             )
 
         self.input_channels = input_channels
-        self.max_length = max_length
+        self.sequence_length = sequence_length
 
         # Project each position's input-channel vector into the model
         # embedding dimension:
@@ -389,13 +404,13 @@ class ShiftedWindowTransformerRegressor(nn.Module):
         self.input_projection = nn.Linear(
             input_channels,
             inner_embed_dim,
-            bias=True,
         )
 
         # Absolute position information. This is useful because window
         # attention alone does not identify the absolute sequence position.
+        # [1, sequence_length, inner_embed_dim] -> [batch_size, sequence_length, inner_embed_dim]
         self.position_embedding = nn.Parameter(
-            torch.empty(1, max_length, inner_embed_dim)
+            torch.empty(1, sequence_length, inner_embed_dim)
         )
         nn.init.trunc_normal_(
             self.position_embedding,
@@ -425,6 +440,8 @@ class ShiftedWindowTransformerRegressor(nn.Module):
             ]
         )
 
+        self.final_norm = NORM_OPS[norm_type](inner_embed_dim)
+
         # Replace global mean pooling with one learned query per regression
         # target. Every target can attend to a different subset of the full
         # encoded correlation sequence.
@@ -435,6 +452,7 @@ class ShiftedWindowTransformerRegressor(nn.Module):
             mlp_ratio=mlp_ratio,
             dropout=dropout,
             attention_dropout=attention_dropout,
+            norm_type=norm_type,
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -446,32 +464,25 @@ class ShiftedWindowTransformerRegressor(nn.Module):
 
         _, length, channels = x.shape
 
-        if length < 1:
-            raise ValueError("num_dimensions must be positive")
+        if length != self.sequence_length:
+            raise ValueError(f"Expected sequence length {self.sequence_length}, got {length}")
 
         if channels != self.input_channels:
             raise ValueError(
-                f"Expected {self.input_channels} input channels, "
-                f"got {channels}"
+                f"Expected {self.input_channels} input channels, got {channels}"
             )
 
-        if length > self.max_length:
-            raise ValueError(
-                f"Input length {length} exceeds "
-                f"max_length={self.max_length}"
-            )
 
         x = self.input_projection(x)
 
-        x = (
-            x
-            + self.position_embedding[:, :length, :]
-        )
+        x = x + self.position_embedding
 
         x = self.input_dropout(x)
 
         for block in self.blocks:
             x = block(x)
+
+        x = self.final_norm(x)
 
         # One learned query per target performs global cross-attention over
         # all sequence positions. No mean/single-vector pooling is used.
@@ -494,17 +505,7 @@ class FlattenChannels(nn.Module):
     def forward(self, x):
         return x.reshape(x.shape[0], -1, 1)
 
-########################################################################################
-########################################################################################
-##
-##
-## Main network class
-##
-##
-########################################################################################
-########################################################################################
-
-class ShiftedWindowTransformerCorrNetwork(BaseNetwork):
+class ShiftedWindowTransformerCorrNetwork(nn.Module):
     """Encode part-sky maps by applying a transformer to their correlations.
 
     Maps and weights are channel lists with entries shaped ``(batch, pixels)``.
@@ -536,6 +537,7 @@ class ShiftedWindowTransformerCorrNetwork(BaseNetwork):
         mlp_ratio: float = 4.0,
         dropout: float = 0.0,
         attention_dropout: float = 0.0,
+        norm_type = "layer", # "layer", "rms"
         scaler: str = "none", # "none", "asinh"
         weighted_correlations: bool = True,
     ) -> None:
@@ -548,6 +550,7 @@ class ShiftedWindowTransformerCorrNetwork(BaseNetwork):
         self.batch_size = batch_size
         self.weighted_correlations = weighted_correlations
         self.embed_dim = int(embed_dim)
+        self.norm_type = norm_type
         self.num_channels = int(num_channels)
         if self.num_channels <= 0:
             raise ValueError("num_channels must be positive.")
@@ -595,21 +598,17 @@ class ShiftedWindowTransformerCorrNetwork(BaseNetwork):
 
 
         # scaler
-        if scaler == "none":
-            self.scaler = nn.Identity()
-        elif scaler == "RunningAvgStd":
-            self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True, name="scaler_corrs_transformer")
-        else:
-            raise ValueError(f"Invalid scaler: {scaler}")
+        self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True)
 
         # flattener
         self.flattener = FlattenChannels()
 
         # transformer
         self.transformer = ShiftedWindowTransformerRegressor(
-            input_channels=1,
+            # input_channels=1,
+            input_channels=self.num_channel_pairs,
             embed_dim=self.embed_dim,
-            max_length=self.num_channel_pairs * self.num_corrs,
+            sequence_length=self.num_corrs,
             inner_embed_dim=inner_embed_dim,
             depth=depth,
             num_heads=num_heads,
@@ -617,34 +616,31 @@ class ShiftedWindowTransformerCorrNetwork(BaseNetwork):
             mlp_ratio=mlp_ratio,
             dropout=dropout,
             attention_dropout=attention_dropout,
+            norm_type=self.norm_type,
         )
 
         # finalize trainable sequence
-        self.set_trainable_sequence(
-            nn.Sequential(
-                self.scaler,
-                self.flattener,
-                self.transformer,
-            ),
-            (self.batch_size, self.num_corrs, self.num_channel_pairs),
+        self.trainable_sequence = nn.Sequential(
+            self.scaler,
+            # self.flattener,
+            self.transformer,
         )
+        self.trainable_input_shape = (self.batch_size, self.num_corrs, self.num_channel_pairs)
 
         # report
-        LOGGER.info(f"created ShiftedWindowTransformerCorrNetwork with nside={self.nside} nside_down={self.nside_down} indices={len(self.indices)} num_channels={self.num_channels}")
-        LOGGER.info(f" -- input shape {self.trainable_input_shape}")
-        LOGGER.info(f" -- spins={self.spins}")
-        LOGGER.info(f" -- num_corrs={self.num_corrs} num_channel_pairs={self.num_channel_pairs}")
-        LOGGER.info(f" -- embed_dim={self.embed_dim} inner_embed_dim={inner_embed_dim} depth={depth} num_heads={num_heads} window_size={window_size} mlp_ratio={mlp_ratio} dropout={dropout} attention_dropout={attention_dropout}")
-        LOGGER.info(f" -- scaler={scaler}")
+        LOGGER.debug(f"created ShiftedWindowTransformerCorrNetwork with nside={self.nside} nside_down={self.nside_down} indices={len(self.indices)} num_channels={self.num_channels}")
+        LOGGER.debug(f" -- input shape {self.trainable_input_shape}")
+        LOGGER.debug(f" -- spins={self.spins}")
+        LOGGER.debug(f" -- num_corrs={self.num_corrs} num_channel_pairs={self.num_channel_pairs}")
+        LOGGER.debug(f" -- embed_dim={self.embed_dim} inner_embed_dim={inner_embed_dim} depth={depth} num_heads={num_heads} window_size={window_size} mlp_ratio={mlp_ratio} dropout={dropout} attention_dropout={attention_dropout}")
 
 
 
     def forward(self, maps, weights) -> torch.Tensor:
         """Return one transformer embedding for every set of input maps."""
-
-        if LOGGER.isEnabledFor(logger.logging.DEBUG):
-            for i, m in enumerate(maps):
-                    LOGGER.debug(f"ShiftedWindowTransformerCorrNetwork: maps[{i}].shape={m.shape} dtype={m.dtype}")
+        
+        for i, m in enumerate(maps):
+            LOGGER.debug(f"ShiftedWindowTransformerCorrNetwork: maps[{i}].shape={m.shape} dtype={m.dtype}")
 
         # check the number of maps in the batch should be the same as the number of channels declared
         if len(maps) != self.num_channels:

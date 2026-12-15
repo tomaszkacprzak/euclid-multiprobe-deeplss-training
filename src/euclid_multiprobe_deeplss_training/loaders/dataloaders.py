@@ -10,6 +10,7 @@ import warnings
 
 import torch
 import webdataset
+import numpy as np
 
 from euclid_multiprobe_deeplss_training.utils import logger
 
@@ -33,7 +34,11 @@ class OntheflyPipeline:
         batch_size, 
         physics_model, 
         batch_sampler=None,
-        device="cuda", validation=False, num_workers=1, seed=None, infer_shapes=True,
+        device="cuda", 
+        validation=False, 
+        num_workers=1, 
+        seed=None, 
+        infer_shapes=True,
     ):
 
         self.physics_model = physics_model
@@ -42,7 +47,9 @@ class OntheflyPipeline:
         self.seed = seed
         
         # get webdataset dataset
-        list_files = sorted(glob.glob(webds_pattern))
+        list_files = np.array(sorted(glob.glob(webds_pattern)))
+        np.random.seed(self.seed)
+        list_files = list(list_files[np.random.permutation(len(list_files))])
         LOGGER.info(f"found {len(list_files)} files")
 
         # split the files into training and validation
@@ -89,15 +96,15 @@ class OntheflyPipeline:
         if infer_shapes:
             for inputs, _weights, targets, _indices in self.__iter__():
                 if isinstance(inputs, torch.Tensor):
-                    self.num_channels = inputs.shape[-1]
+                    self.num_maps = inputs.shape[-1]
                     self.num_pixels = inputs.shape[1]
                 else:
-                    self.num_channels = len(inputs)
+                    self.num_maps = len(inputs)
                     self.num_pixels = inputs[0].shape[1]
                 self.num_targets = targets.shape[1]
                 break
 
-            LOGGER.info(f"Created OntheflyPipeline with num_pixels={self.num_pixels}, num_channels={self.num_channels}, num_targets={self.num_targets}")
+            LOGGER.info(f"Created OntheflyPipeline with num_pixels={self.num_pixels}, num_maps={self.num_maps}, num_targets={self.num_targets}")
 
 
     def __iter__(self):
