@@ -364,6 +364,15 @@ validation schedule, checkpointing and logging settings. Encoders include map
 transformers and power-spectrum/correlation networks, whose dependencies and
 device requirements differ.
 
+Optimizers are configured with an `optimizer` block containing a `recipe` and
+`recipe_args`; multi-model configs place this block in each `encoder_models`
+entry. The `basic` recipe uses AdamW with a constant learning rate and accepts
+`learning_rate` and `weight_decay` (default `1e-4`). The `cosine_schedule`
+recipe additionally accepts `t_max` (cosine decay length in optimizer steps) and
+`eta_min` (default `0`). Legacy `learning_rate` settings map to the `basic`
+recipe. Optimizer and scheduler state are stored in checkpoints and restored on
+resume.
+
 | Additional argument | Meaning / default |
 | --- | --- |
 | `--resume-from-checkpoint PATH` | Restore model/optimizer and training progress. |

@@ -207,7 +207,11 @@ training:
   batch_size: 8
   num_workers: 2
   max_steps: 10000
-  learning_rate: 0.00001
+  optimizer:
+    recipe: basic
+    recipe_args:
+      learning_rate: 0.00001
+      weight_decay: 0.0001
   grad_clip_max_norm: 1.0
   seed: 42
   drop_last: false

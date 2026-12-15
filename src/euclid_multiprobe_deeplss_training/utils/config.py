@@ -72,6 +72,16 @@ class Config:
             raise ValueError("Set at least one of num_epochs or max_steps.")
         if "learning_rate" in training and training["learning_rate"] <= 0.0:
             raise ValueError("learning_rate must be positive.")
+        if training.get("optimizer") is not None:
+            _validate_optimizer_config(training["optimizer"], "training.optimizer")
+        encoder_models = training.get("encoder_models")
+        if isinstance(encoder_models, list):
+            for index, specification in enumerate(encoder_models):
+                if isinstance(specification, Mapping) and specification.get("optimizer") is not None:
+                    name = specification.get("name", index)
+                    _validate_optimizer_config(
+                        specification["optimizer"], f"encoder model {name!r} optimizer",
+                    )
         if "num_workers" in training and training["num_workers"] < 0:
             raise ValueError("num_workers must be non-negative.")
         if "checkpoint_every_steps" in training and training["checkpoint_every_steps"] < 0:
@@ -87,6 +97,38 @@ class Config:
         if isinstance(model, Mapping) and name in model:
             return model[name]
         raise AttributeError(name)
+
+
+def _validate_optimizer_config(optimizer: Any, context: str) -> None:
+    """Validate the structure of an ``optimizer`` configuration block."""
+    if not isinstance(optimizer, Mapping):
+        raise TypeError(f"{context} must be a mapping.")
+    unknown = set(optimizer) - {"recipe", "recipe_args"}
+    if unknown:
+        raise ValueError(f"Unsupported settings for {context}: {sorted(unknown)}.")
+    recipe = optimizer.get("recipe")
+    if not isinstance(recipe, str) or not recipe.strip():
+        raise ValueError(f"{context}.recipe must be a non-empty string.")
+    recipe_args = optimizer.get("recipe_args", {})
+    if recipe_args is not None and not isinstance(recipe_args, Mapping):
+        raise TypeError(f"{context}.recipe_args must be a mapping.")
+    if isinstance(recipe_args, Mapping):
+        if "learning_rate" in recipe_args:
+            learning_rate = recipe_args["learning_rate"]
+            if (
+                isinstance(learning_rate, bool)
+                or not isinstance(learning_rate, int | float)
+                or learning_rate <= 0.0
+            ):
+                raise ValueError(f"{context}.recipe_args.learning_rate must be positive.")
+        if "weight_decay" in recipe_args:
+            weight_decay = recipe_args["weight_decay"]
+            if (
+                isinstance(weight_decay, bool)
+                or not isinstance(weight_decay, int | float)
+                or weight_decay < 0.0
+            ):
+                raise ValueError(f"{context}.recipe_args.weight_decay must be non-negative.")
 
 
 def _merge_mappings(base: dict[str, Any], override: Mapping[str, Any]) -> dict[str, Any]:

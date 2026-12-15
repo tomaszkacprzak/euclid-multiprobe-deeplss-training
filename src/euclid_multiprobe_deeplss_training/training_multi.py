@@ -40,6 +40,7 @@ from torch.nn.utils import clip_grad_norm_
 
 from . import training as single
 from .networks.losses import MSEModel
+from .optimizer_recipes import build_optimizer_scheduler, resolve_optimizer_config
 from .utils.config import Config, ConfigPaths, config_paths, load_config
 from .utils.logger import get_logger
 
@@ -52,7 +53,7 @@ _GRADIENT_STATS_EVERY_STEPS = 1000
 
 _MODEL_KEYS = {
     "name", "encoder_name", "embed_dim", "encoder_args",
-    "learning_rate", "loss_function", "loss_args",
+    "optimizer", "learning_rate", "loss_function", "loss_args",
 }
 
 
@@ -109,9 +110,35 @@ def _model_configs(config: Config) -> dict[str, Config]:
             training[key] = deepcopy(specification.get(key, {}))
             if not isinstance(training[key], Mapping):
                 raise TypeError(f"{key} for encoder model {name!r} must be a mapping.")
-        for key in ("encoder_name", "loss_function", "learning_rate"): # required
+        for key in ("encoder_name", "loss_function"): # required
             if training.get(key) is None:
                 raise ValueError(f"Missing {key!r} for encoder model {name!r}.")
+        # The optimizer block is per-model; fall back to the historical
+        # learning_rate only when no optimizer block is supplied.
+        optimizer_source = specification.get("optimizer")
+        legacy_learning_rate = specification.get("learning_rate")
+        if optimizer_source is not None:
+            training["optimizer"] = resolve_optimizer_config(
+                optimizer_source,
+                context=f"encoder model {name!r}",
+            )
+        elif legacy_learning_rate is not None:
+            training["optimizer"] = resolve_optimizer_config(
+                None,
+                legacy_learning_rate=legacy_learning_rate,
+                context=f"encoder model {name!r}",
+            )
+        elif config.training.get("optimizer") is not None:
+            training["optimizer"] = resolve_optimizer_config(
+                config.training["optimizer"],
+                context=f"encoder model {name!r}",
+            )
+        else:
+            training["optimizer"] = resolve_optimizer_config(
+                None,
+                legacy_learning_rate=config.training.get("learning_rate"),
+                context=f"encoder model {name!r}",
+            )
         for key in ("embed_dim",): # optional, set to None
             training[key] = deepcopy(specification.get(key, None))
         training["tag"] = str(Path(config.training["tag"]) / name)
@@ -262,6 +289,7 @@ class _ModelState:
     encoder: nn.Module
     model_loss: nn.Module
     optimizer: torch.optim.Optimizer
+    scheduler: torch.optim.lr_scheduler.LRScheduler | None
     checkpoint_dir: Path | None
     train_losses: list[float] = field(default_factory=list)
     validation_losses: list[float] = field(default_factory=list)
@@ -305,6 +333,7 @@ def _save_checkpoints(states: Mapping[str, _ModelState], step: int, *, include_s
             single.save_checkpoint(
                 path, state.model_loss, state.optimizer, step, state.config,
                 state.train_losses, state.validation_losses, state.wandb_info,
+                scheduler=state.scheduler,
             )
         if state.run is not None:
             state.run.log({"Checkpoint/saved": 1, "Checkpoint/path": str(paths[-1]), "step": step}, step=step)
@@ -487,15 +516,27 @@ def train(
             # optimizer
             #
 
-            optimizer = torch.optim.AdamW(model_loss.parameters(), lr=model_settings["learning_rate"], weight_decay=1e-4)
+            optimizer_config = resolve_optimizer_config(
+                model_settings["optimizer"],
+                context=f"encoder model {name!r}",
+            )
+            optimizer, scheduler = build_optimizer_scheduler(
+                optimizer_config["recipe"],
+                optimizer_config["recipe_args"],
+                model_loss.parameters(),
+            )
 
             #
             # state
             #
            
-            LOGGER.info(f"Model {name}: encoder={model_settings['encoder_name']}, loss={model_settings['loss_function']}\n{optimizer}")
+            LOGGER.info(
+                f"Model {name}: encoder={model_settings['encoder_name']}, "
+                f"loss={model_settings['loss_function']}\n{optimizer}\n{scheduler}"
+            )
             state = _ModelState(
-                config=model_config, encoder=encoder, model_loss=model_loss, optimizer=optimizer,
+                config=model_config, encoder=encoder, model_loss=model_loss,
+                optimizer=optimizer, scheduler=scheduler,
                 checkpoint_dir=checkpoint_dir / name if checkpoint_dir is not None else None,
             )
             states[name] = state
@@ -503,6 +544,7 @@ def train(
             if model_settings["resume_from_checkpoint"]:
                 restored_steps[name], state.train_losses, state.validation_losses = single.load_checkpoint(
                     model_settings["resume_from_checkpoint"], model_loss, optimizer, device,
+                    scheduler=scheduler,
                 )
                 state.wandb_info = single._wandb_info_from_checkpoint(model_settings["resume_from_checkpoint"])
 
@@ -566,6 +608,8 @@ def train(
                         loss.backward()
                         clip_grad_norm_(state.model_loss.parameters(), settings["grad_clip_max_norm"])
                         state.optimizer.step()
+                        if state.scheduler is not None:
+                            state.scheduler.step()
                         batch_losses.append(loss.detach())
                         if step < 10:
                             single._validate_gradient_flow(state.model_loss)
@@ -666,7 +710,8 @@ def train(
             "models": {
                 name: {
                     "encoder": state.encoder, "model_loss": single._unwrap_parallel_module(state.model_loss),
-                    "optimizer": state.optimizer, "step": step, "train_losses": state.train_losses,
+                    "optimizer": state.optimizer, "scheduler": state.scheduler, "step": step,
+                    "train_losses": state.train_losses,
                     "validation_losses": state.validation_losses, "checkpoint_dir": state.checkpoint_dir,
                 }
                 for name, state in states.items()
