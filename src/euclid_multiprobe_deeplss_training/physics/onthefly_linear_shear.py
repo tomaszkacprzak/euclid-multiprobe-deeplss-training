@@ -188,13 +188,13 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         list_min = torch.tensor([self.priors[p][0] for p in self.params], device=self.device, dtype=torch.float32)
         list_max = torch.tensor([self.priors[p][1] for p in self.params], device=self.device, dtype=torch.float32)
-        shift_targets = -list_min
-        scale_targets = 1./(list_max-list_min)
+        shift_targets = -(list_max+list_min)/2.
+        scale_targets = 2./(list_max-list_min)
 
         self.targets_shift = shift_targets.reshape(1, -1).to(self.device)
         self.targets_scale = scale_targets.reshape(1, -1).to(self.device)
-        self.maps_shift = shift_maps #.reshape(1, 1, -1).to(self.device)
-        self.maps_scale = scale_maps.to(self.device)
+        self.maps_shift = torch.zeros(self.num_maps).to(self.device)
+        self.maps_scale = torch.ones(self.num_maps).to(self.device)
 
     def set_params(self):
 
@@ -393,7 +393,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         # per map scaler
         for i, inp in enumerate(inputs):
             # print(f'inputs[{i}].shape={inputs[i].shape} dtype={inputs[i].dtype} self.maps_scale.shape={self.maps_scale.shape}', f'self.maps_shift={self.maps_shift}')
-            inputs[i] = (inputs[i] + self.maps_shift) * self.maps_scale[i]
+            inputs[i] = (inputs[i] + self.maps_shift[i]) * self.maps_scale[i]
 
         # vectorized targets scaler
         targets = (targets + self.targets_shift) * self.targets_scale

@@ -5,15 +5,23 @@ import torch
 from nestcorr.nestcorr import NestcorrFastFootprint
 from nestcorr.pairs import get_pairs_filename
 from torch import Tensor, nn
-
+import numpy as np
 from euclid_multiprobe_deeplss_training.utils import logger
 
 from .base_network import BaseNetwork
 from .common import RunningAvgStdScaler
-from .corrs_transformer import FlattenChannels, get_footprint_indices
 
 LOGGER = logger.get_logger(__file__)
 
+def get_footprint_indices(indices, L, R):
+    assert np.all(np.diff(indices) >= 0), "indices must be sorted"
+    return np.unique(np.asarray(indices) // ((hp.order2nside(L) // hp.order2nside(R)) ** 2))
+
+class FlattenChannels(nn.Module):
+    """Flatten the channels dimension of the input tensor."""
+
+    def forward(self, x):
+        return x.reshape(x.shape[0], -1)
 
 class MLPRegressor(nn.Module):
     """Simple fully-connected regressor.
@@ -173,11 +181,12 @@ class CorrsMLP(BaseNetwork):
         #
 
         # scaler
-        self.scaler = RunningAvgStdScaler(
-            num_channels=self.num_channel_pairs,
-            per_sample=True,
-            name="scaler_corrs_mlp",
-        )
+        if scaler == "none":
+            self.scaler = nn.Identity()
+        elif scaler == "RunningAvgStd":
+            self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True, name="scaler_corrs_mlp")
+        else:
+            raise ValueError(f"Invalid scaler: {scaler}")
 
         # flattener
         self.flattener = FlattenChannels()
@@ -196,7 +205,6 @@ class CorrsMLP(BaseNetwork):
             nn.Sequential(
                 self.scaler,
                 self.flattener,
-                nn.Flatten(start_dim=1),
                 self.mlp,
             ),
             (self.batch_size, self.num_corrs, self.num_channel_pairs),
@@ -209,13 +217,9 @@ class CorrsMLP(BaseNetwork):
         )
         LOGGER.info(f" -- input shape {self.trainable_input_shape}")
         LOGGER.info(f" -- spins={self.spins}")
-        LOGGER.info(
-            f" -- num_corrs={self.num_corrs} num_channel_pairs={self.num_channel_pairs}"
-        )
-        LOGGER.info(
-            f" -- embed_dim={self.embed_dim} num_hidden_layers={self.num_hidden_layers} "
-            f"hidden_dim={self.hidden_dim} dropout={self.dropout}"
-        )
+        LOGGER.info(f" -- num_corrs={self.num_corrs} num_channel_pairs={self.num_channel_pairs}")
+        LOGGER.info(f" -- embed_dim={self.embed_dim} num_hidden_layers={self.num_hidden_layers} hidden_dim={self.hidden_dim} dropout={self.dropout}")
+        LOGGER.info(f" -- scaler={scaler}")
 
     def forward(self, maps, weights) -> torch.Tensor:
         """Return one MLP embedding for every set of input maps."""
