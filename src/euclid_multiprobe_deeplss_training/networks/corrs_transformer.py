@@ -595,7 +595,12 @@ class ShiftedWindowTransformerCorrNetwork(BaseNetwork):
 
 
         # scaler
-        self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True, name="scaler_corrs_transformer")
+        if scaler == "none":
+            self.scaler = nn.Identity()
+        elif scaler == "RunningAvgStd":
+            self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True, name="scaler_corrs_transformer")
+        else:
+            raise ValueError(f"Invalid scaler: {scaler}")
 
         # flattener
         self.flattener = FlattenChannels()
@@ -630,6 +635,7 @@ class ShiftedWindowTransformerCorrNetwork(BaseNetwork):
         LOGGER.info(f" -- spins={self.spins}")
         LOGGER.info(f" -- num_corrs={self.num_corrs} num_channel_pairs={self.num_channel_pairs}")
         LOGGER.info(f" -- embed_dim={self.embed_dim} inner_embed_dim={inner_embed_dim} depth={depth} num_heads={num_heads} window_size={window_size} mlp_ratio={mlp_ratio} dropout={dropout} attention_dropout={attention_dropout}")
+        LOGGER.info(f" -- scaler={scaler}")
 
 
 
