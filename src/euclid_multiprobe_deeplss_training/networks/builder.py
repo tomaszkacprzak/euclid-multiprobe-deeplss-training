@@ -65,6 +65,21 @@ def build_encoder(encoder_name: str,
         )
 
 
+    elif encoder_name in ("nestattn", "nested_transformer_nestattn"):
+
+        # predicts the targets directly, so embed_dim and nside_down are not used
+        from .healpix_transformer_nestattn import HealpixNestattnTransformer
+        model = HealpixNestattnTransformer(
+            batch_size=batch_size,
+            spins=physics_model.maps_spins,
+            num_pixels=num_pixels,
+            nside=nside,
+            indices=indices,
+            num_targets=physics_model.num_targets,
+            **(encoder_args or {}),
+        )
+
+
     elif encoder_name == "corrs_transformer":
 
         from .corrs_transformer import ShiftedWindowTransformerCorrNetwork
