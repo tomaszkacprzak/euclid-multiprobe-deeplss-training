@@ -57,7 +57,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def __init__(self, conf, 
                  scalers=True,
-                 normalizations=False, 
+                 normalizations=True, 
                  seed=424344, 
                  num_samples_prior=1_000_000, 
                  device=None, 
@@ -430,12 +430,19 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         return inputs_smoothed
 
     def apply_normalizations(self, inputs, weights):
+        
+        # first 6 maps are lensing, subtract the mean
+        # complex * scalar should work
+        for i in range(0,6):
+            weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True) 
+            inputs[i] = inputs[i]  - weighted_mean
+        
        
-        # next 12 maps are clustering maps, convert to overdensity rho (not density contrast)
+        # next 12 maps are clustering maps, convert to density contrast
         for i in range(6, 18):
             
             weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True) 
-            inputs[i] = inputs[i] / weighted_mean
+            inputs[i] = inputs[i] / weighted_mean - 1
 
         return inputs
 
