@@ -434,15 +434,20 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         # first 6 maps are lensing, subtract the mean
         # complex * scalar should work
         for i in range(0,6):
-            weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True) 
+            weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True, dim=-1) 
             inputs[i] = inputs[i]  - weighted_mean
+            if LOGGER.isEnabledFor(logger.logging.DEBUG):
+                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i])}')
         
        
         # next 12 maps are clustering maps, convert to density contrast
         for i in range(6, 18):
             
-            weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True) 
+            weighted_mean = torch.sum(inputs[i] * weights[i], keepdim=True) / torch.sum(weights[i], keepdim=True, dim=-1) 
             inputs[i] = inputs[i] / weighted_mean - 1
+            if LOGGER.isEnabledFor(logger.logging.DEBUG):
+                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i])}')
+            
 
         return inputs
 
