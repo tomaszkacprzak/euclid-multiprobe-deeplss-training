@@ -287,6 +287,12 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         # split into lensing, IA, and galaxy clustering maps
         gg1, gg2, ga1, ga2, ds, dg = maps.unbind(dim=-1)
+        if LOGGER.isEnabledFor(logger.logging.DEBUG):
+            for name_, map_ in zip(['gg1', 'gg2', 'ga1', 'ga2', 'ds', 'dg'], [gg1[0], gg2[0], ga1[0], ga2[0], ds[0], dg[0]]):
+                for c in range(map_.shape[-1]):
+                    m_ = map_[:, c]
+                    LOGGER.debug(f'map {name_:>10s} channel {c:02d}: shape={str(m_.shape):>10s} dtype={str(m_.dtype):>10s} min={m_.min():>10.3f} max={m_.max():>10.3f} mean={m_.mean():>10.3f} nnz={(m_!=0).sum()}')
+
 
         # get onthefly parameters
         onthefly_params = self.select_onthefly_parameters(hard_params.shape[0], id_cosmo)
@@ -359,10 +365,10 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         # final report
         if LOGGER.isEnabledFor(logger.logging.DEBUG):
-            LOGGER.debug(f'gg1.shape={gg1.shape}, gg1.dtype={gg1.dtype}')
-            LOGGER.debug(f'gg2.shape={gg2.shape}, gg2.dtype={gg2.dtype}')
-            LOGGER.debug(f'ns.shape={ns.shape}, ns.dtype={ns.dtype}')
-            LOGGER.debug(f'ng.shape={ng.shape}, ng.dtype={ng.dtype}')
+            LOGGER.debug(f'gg1 shape={str(gg1.shape):>10s} dtype={str(gg1.dtype):>10s} min={gg1.min():>10.3f} max={gg1.max():>10.3f} mean={gg1.mean():>10.3f} nnz={(gg1!=0).sum()}/{gg1.numel()}')
+            LOGGER.debug(f'gg2 shape={str(gg2.shape):>10s} dtype={str(gg2.dtype):>10s} min={gg2.min():>10.3f} max={gg2.max():>10.3f} mean={gg2.mean():>10.3f} nnz={(gg2!=0).sum()}/{gg2.numel()}')
+            LOGGER.debug(f'ns  shape={str(ns.shape):>10s} dtype={str(ns.dtype):>10s} min={ns.min():>10.3f} max={ns.max():>10.3f} mean={ns.mean():>10.3f} nnz={(ns!=0).sum()}/{ns.numel()}')
+            LOGGER.debug(f'ng  shape={str(ng.shape):>10s} dtype={str(ng.dtype):>10s} min={ng.min():>10.3f} max={ng.max():>10.3f} mean={ng.mean():>10.3f} nnz={(ng!=0).sum()}/{ng.numel()}') 
 
         # Stack probes as maps
         # inputs = torch.cat([kg_tot, ns, ng], dim=-1)
@@ -437,7 +443,12 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
             weighted_mean = torch.sum(inputs[i] * weights[i], -1, keepdim=True) / torch.sum(weights[i], -1, keepdim=True) 
             inputs[i] = inputs[i]  - weighted_mean
             if LOGGER.isEnabledFor(logger.logging.DEBUG):
-                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i])}')
+                sum_val0 = ((inputs[i]==0) & (weights[i]>0)).sum()
+                sum_valid = (weights[i]>0).sum()
+                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i].real):0.5f} {torch.mean(inputs[i].imag):0.5f} \
+                                 min={torch.min(inputs[i].real):0.5f} {torch.min(inputs[i].imag):0.5f} \
+                                 max={torch.max(inputs[i].real):0.5f} {torch.max(inputs[i].imag):0.5f} \
+                                 num(0, valid)={sum_val0}/{sum_valid}')
         
        
         # next 12 maps are clustering maps, convert to density contrast
@@ -446,7 +457,15 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
             weighted_mean = torch.sum(inputs[i] * weights[i], -1, keepdim=True) / torch.sum(weights[i], -1, keepdim=True) 
             inputs[i] = inputs[i] / weighted_mean - 1
             if LOGGER.isEnabledFor(logger.logging.DEBUG):
-                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i])}')
+                sum_draw0 = ((inputs[i]==-1) & (weights[i]>0)).sum()
+                sum_valid = (weights[i]>0).sum()
+                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i]):0.5f} \
+                                min={torch.min(inputs[i]):0.5f} \
+                                max={torch.max(inputs[i]):0.5f}  \
+                                num(-1, valid)={sum_draw0}/{sum_valid}')
+
+                
+        
             
 
         return inputs

@@ -13,7 +13,7 @@ import torch
 import healpy as hp
 import numpy as np
 
-from .dataloaders import OntheflyPipeline
+from .loaders.dataloaders import OntheflyPipeline
 from .training import load_physics_model_class
 from .utils.config import Config, ConfigPaths, config_paths, load_config, load_pixel_file
 from .utils.logger import get_logger
@@ -161,7 +161,7 @@ def plot_channel_maps_from_config(
     nside = int(config.forward_model["analysis"]["n_side"])
     physics_model_class = load_physics_model_class(config.training["physics_model"])
     physics_model = physics_model_class(
-        config.forward_model, scalers=True, device=run_device, seed=seed,
+        config.forward_model, device=run_device, seed=seed,
         nside=nside, indices_pixels=pixels, **config.training.get("physics_model_args", {}),
     ).to(run_device)
     physics_model.eval()

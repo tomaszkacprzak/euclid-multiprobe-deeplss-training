@@ -257,6 +257,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     channel_maps_parser.set_defaults(func=_run_plot_channel_maps)
 
+    #####################################################################################
+    #
+    # modelprofile
+    #
+    #####################################################################################
+
     modelprofile_parser = subparsers.add_parser(
         "modelprofile",
         help="Profile dataloader, forward and backward stages on input dataset batches.",
