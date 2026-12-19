@@ -12,9 +12,29 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from euclid_multiprobe_deeplss_training import dataloaders, training_multi
+from euclid_multiprobe_deeplss_training import training_multi
+from euclid_multiprobe_deeplss_training.loaders import dataloaders
 from euclid_multiprobe_deeplss_training.networks import builder
-from euclid_multiprobe_deeplss_training.networks.mse_loss import MSEModel
+from euclid_multiprobe_deeplss_training.networks.losses import MSEModel
+
+
+class _PersistentWorkerStream:
+    """Batch indices 0, 1, 2, ... served like a loader with persistent workers.
+
+    Such a loader has one iterator, and a new pass resets it: a pass that is
+    still running continues from the restarted stream. test_dataloaders checks
+    this against OntheflyPipeline itself.
+    """
+
+    def __init__(self, length=1200):
+        self.length = length
+        self.position = 0
+
+    def __iter__(self):
+        self.position = 0
+        while self.position < self.length:
+            self.position += 1
+            yield self.position - 1
 
 
 @pytest.fixture
@@ -43,14 +63,20 @@ def training_harness(monkeypatch, tmp_path):
     class Pipeline:
         num_pixels = 2
 
-        def __init__(self, *, physics_model, validation=False, **_kwargs):
+        def __init__(self, *, physics_model, validation=False, infer_shapes=True, **_kwargs):
             self.physics_model = physics_model
-            self.validation = validation
+            # The trainer builds the training stream, the validation loader and
+            # a training-split loader for the W&B diagnostics, the only one that
+            # skips shape inference. Only the training stream counts steps.
+            self.role = "validation" if validation else "training" if infer_shapes else "training_eval"
+            self.batches = _PersistentWorkerStream()
+            self.batch_indices = []
             records.loaders.append(self)
 
         def __iter__(self):
-            for batch_index in range(1200):
-                if not self.validation:
+            for batch_index in self.batches:
+                self.batch_indices.append(batch_index)
+                if self.role == "training":
                     records.step += 1
                 with torch.no_grad():
                     maps, weights, targets = self.physics_model(batch_index)
@@ -133,6 +159,10 @@ def training_harness(monkeypatch, tmp_path):
     monkeypatch.setattr(training_multi.single, "log_selected_gradient_histograms", histograms)
     monkeypatch.setattr(training_multi, "init_wandb", init_run)
     monkeypatch.setattr(training_multi.LOGGER, "disabled", True)
+    # The cadences these expectations count in; testmode overrides them alike.
+    monkeypatch.setattr(training_multi, "_LOSS_LOG_EVERY_STEPS", 10)
+    monkeypatch.setattr(training_multi, "_IO_STATS_EVERY_STEPS", 100)
+    monkeypatch.setattr(training_multi, "_GRADIENT_STATS_EVERY_STEPS", 1000)
     monkeypatch.setattr(dataloaders, "OntheflyPipeline", Pipeline)
     monkeypatch.setattr(builder, "build_encoder", Encoder)
     monkeypatch.setattr(builder, "build_loss", tracked_loss)
@@ -177,13 +207,35 @@ def test_logs_per_parameter_residual_std_at_validation(training_harness):
             assert isinstance(data["Validation/residual_std_target_a"], float)
 
 
+def test_training_diagnostics_do_not_restart_the_training_stream(training_harness):
+    """Validation must not restart the stream the training loop consumes.
+
+    The W&B training-set diagnostics used to evaluate on the training loader.
+    With persistent workers that reset its iterator at every validation, so
+    each job trained on the start of the stream again and again.
+    """
+    records, config = training_harness
+    config["training"].update(
+        validation_every_steps=5, max_steps=23, num_validation_examples=4, checkpoint_dir=None,
+    )
+
+    result = training_multi.train(config, device="cpu")
+
+    loaders = {loader.role: loader for loader in records.loaders}
+    assert result["step"] == 23
+    # The training loop reads one unbroken pass ...
+    assert loaders["training"].batch_indices == list(range(23))
+    # ... while the diagnostics read two batches at each of the four validations.
+    assert loaders["training_eval"].batch_indices == [0, 1] * 4
+
+
 def test_reports_one_vector_of_window_means_every_ten_steps(training_harness):
     records, config = training_harness
     result = training_multi.train(config, device="cpu")
 
     assert result["step"] == 105
     assert len(records.physics) == 1
-    assert len(records.loaders) == 2
+    assert [loader.role for loader in records.loaders] == ["training", "validation", "training_eval"]
     assert [step for step, _values in records.reductions] == list(range(10, 101, 10))
     assert all(values.shape == (2,) for _step, values in records.reductions)
     for name, run in zip(("first", "second"), records.runs, strict=True):

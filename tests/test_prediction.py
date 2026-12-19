@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import inspect
+
 import h5py
 import pytest
 import torch
@@ -9,10 +11,12 @@ from torch import nn
 @pytest.mark.parametrize("channel_list", [False, True])
 @pytest.mark.parametrize("num_examples", [None, 3, 4])
 def test_predict_builds_models_with_training_physics_configuration(monkeypatch, tmp_path, channel_list, num_examples) -> None:
-    from euclid_multiprobe_deeplss_training import dataloaders, prediction
+    from euclid_multiprobe_deeplss_training import prediction
+    from euclid_multiprobe_deeplss_training.loaders import dataloaders
     from euclid_multiprobe_deeplss_training.utils.config import Config
 
     captured = {}
+    pipeline_parameters = set(inspect.signature(dataloaders.OntheflyPipeline).parameters)
 
     class FakePhysicsModel(nn.Module):
         num_maps = 2
@@ -81,6 +85,7 @@ def test_predict_builds_models_with_training_physics_configuration(monkeypatch, 
             "records_pattern": "records-{0..1}.tar", "encoder_name": "corrs_transformer",
             "physics_model": "fake", "physics_model_args": {"custom_physics_option": 42},
             "batch_size": 2, "num_workers": 0, "embed_dim": 2, "encoder_args": {}, "loss_function": "mse",
+            "seed": 7,
         },
         "forward_model": {"analysis": {"n_side": 8, "n_side_down": 4}},
     })
@@ -92,6 +97,11 @@ def test_predict_builds_models_with_training_physics_configuration(monkeypatch, 
     assert captured["physics_model_kwargs"]["custom_physics_option"] == 42
     assert captured["physics_model_kwargs"]["indices_pixels"] == [1, 2, 3]
     assert captured["pipeline_kwargs"]["device"] == torch.device("cpu")
+    # Prediction reads the validation split the trainer used, so it passes the
+    # training seed and only arguments that OntheflyPipeline accepts.
+    assert captured["pipeline_kwargs"]["validation"] is True
+    assert captured["pipeline_kwargs"]["seed"] == 7
+    assert set(captured["pipeline_kwargs"]) <= pipeline_parameters
     assert captured["encoder_kwargs"]["physics_model"] is captured["pipeline_kwargs"]["physics_model"]
     assert captured["loss_kwargs"]["encoder"] is encoder
     expected_ids = [7, 8, 9] if num_examples is None or num_examples == 3 else [7, 8, 9, 7, 8]

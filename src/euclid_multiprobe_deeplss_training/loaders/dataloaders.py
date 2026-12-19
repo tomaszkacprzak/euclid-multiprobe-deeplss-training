@@ -19,6 +19,11 @@ warnings.filterwarnings("ignore", category=RuntimeWarning)
 warnings.filterwarnings("once", category=UserWarning)
 LOGGER = logger.get_logger(__file__)
 
+# Seed for the train/validation file split and the shard order when the caller
+# gives none. It matches the ``training.seed`` used in the configs, so tools
+# that build a validation loader without a seed get the trainer's split.
+DEFAULT_SEED = 42
+
 
 class OntheflyPipeline:
     """
@@ -27,6 +32,10 @@ class OntheflyPipeline:
     Channel lists are stacked at that boundary and restored afterwards.
     The physics model returns ``(inputs, weights, targets)``. Each batch yields
     ``(inputs, weights, targets, indices)``, preserving the physics weights.
+
+    ``seed`` fixes the file permutation behind the train/validation split and
+    the shard order. Training and validation loaders built with the same seed
+    get disjoint files; ``None`` means ``DEFAULT_SEED``.
     """
     def __init__(
         self, 
@@ -36,21 +45,24 @@ class OntheflyPipeline:
         batch_sampler=None,
         device="cuda", 
         validation=False, 
-        num_workers=1, 
-        seed=None, 
+        num_workers=1,
+        seed=DEFAULT_SEED,
         infer_shapes=True,
     ):
 
         self.physics_model = physics_model
         self.device = device
         self.batch_size = batch_size
-        self.seed = seed
-        
-        # get webdataset dataset
+        # A missing seed used to reseed from OS entropy, giving every loader
+        # (training, validation, each rank, each restart) its own split.
+        self.seed = DEFAULT_SEED if seed is None else int(seed)
+
+        # get webdataset dataset; a local generator leaves NumPy's global
+        # random state untouched
         list_files = np.array(sorted(glob.glob(webds_pattern)))
-        np.random.seed(self.seed)
-        list_files = list(list_files[np.random.permutation(len(list_files))])
-        LOGGER.info(f"found {len(list_files)} files")
+        permutation = np.random.RandomState(self.seed).permutation(len(list_files))
+        list_files = list(list_files[permutation])
+        LOGGER.info(f"found {len(list_files)} files, split seed {self.seed}")
 
         # split the files into training and validation
         validation_fraction = 0.2

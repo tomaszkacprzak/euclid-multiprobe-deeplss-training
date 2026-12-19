@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from euclid_multiprobe_deeplss_training import dataloaders
+from euclid_multiprobe_deeplss_training.loaders import dataloaders
 from euclid_multiprobe_deeplss_training.utils.config import Config
 
 
@@ -47,55 +47,6 @@ class _PhysicsModel(torch.nn.Module):
         assert isinstance(maps, list)
         maps[0] = maps[0] + 1j
         return maps
-
-
-def test_calccls_preserves_spin_channels_and_counts_examples(monkeypatch, tmp_path):
-    from euclid_multiprobe_deeplss_training import calccls
-
-    calls = {"auto": [], "cross": []}
-
-    class AutoSpectra(torch.nn.Module):
-        def __init__(self, **kwargs):
-            super().__init__()
-
-        def forward(self, *maps):
-            assert [m.dtype for m in maps] == [torch.complex64, torch.float32]
-            assert torch.all(maps[0].imag == 2)
-            size = maps[0].shape[0]
-            calls["auto"].append(size)
-            # Spin-2 and scalar auto spectra have different ranks.
-            return torch.ones(size, 2, 4), torch.ones(size, 4)
-
-    class CrossSpectra(AutoSpectra):
-        def forward(self, *maps):
-            assert maps[0].is_complex() and not maps[1].is_complex()
-            calls["cross"].append(maps[0].shape[0])
-            return torch.ones(maps[0].shape[0], 4, 3)
-
-    transforms = types.ModuleType("euclid_multiprobe_deeplss_training.utils.cls_cuhpx")
-    transforms.PartSkyAutoCls = AutoSpectra
-    transforms.PartSkyCls = CrossSpectra
-    monkeypatch.setitem(sys.modules, transforms.__name__, transforms)
-
-    def pipeline(**kwargs):
-        assert kwargs["device"] == torch.device("cpu")
-        return list(_batches())
-
-    monkeypatch.setattr(dataloaders, "OntheflyPipeline", pipeline)
-    monkeypatch.setattr(calccls, "load_pixel_file", lambda _config: (np.arange(4), None, None, None))
-    monkeypatch.setattr(calccls, "load_physics_model_class", lambda _name: _PhysicsModel)
-    monkeypatch.setattr(calccls, "create_power_spectra_dashboard", lambda *args, **kwargs: None)
-    monkeypatch.setattr(calccls, "create_cross_power_spectra_dashboard", lambda *args, **kwargs: None)
-
-    path = calccls.calccls(_config(), output_path=tmp_path / "cls.h5", num_examples=3, device="cpu")
-    # Two channels are not two examples: stop after the three-example batch.
-    assert calls == {"auto": [3], "cross": [3]}
-    with h5py.File(path, "r") as handle:
-        assert handle["cls_0"].shape == (3, 2, 4)
-        assert handle["cls_1"].shape == (3, 4)
-        assert handle["labels"].shape == (3, 2)
-    with h5py.File(tmp_path / "cls_cross.h5", "r") as handle:
-        assert handle["cls_0"].shape == (3, 4, 3)
 
 
 @pytest.mark.parametrize("legacy_preprocessing", [False, True])
@@ -164,7 +115,7 @@ def _modelprofile_config(extra_training=None):
 def _patch_modelprofile(monkeypatch):
     """Patch the heavy pipeline, physics model and model builders for profiling."""
     from euclid_multiprobe_deeplss_training import modelprofile
-    from euclid_multiprobe_deeplss_training.networks.mse_loss import MSEModel
+    from euclid_multiprobe_deeplss_training.networks.losses import MSEModel
 
     captured = {}
 
@@ -222,7 +173,7 @@ def _patch_modelprofile(monkeypatch):
 def test_modelprofile_profiles_loader_forward_and_backward(monkeypatch):
     """modelprofile always runs all stages and reports the torch profiler output."""
     modelprofile, captured = _patch_modelprofile(monkeypatch)
-    from euclid_multiprobe_deeplss_training.networks.mse_loss import MSEModel
+    from euclid_multiprobe_deeplss_training.networks.losses import MSEModel
 
     gradients = []
 

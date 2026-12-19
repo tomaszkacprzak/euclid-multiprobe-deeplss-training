@@ -91,7 +91,7 @@ def _check_calccorrs_with_cache(tmp_path, monkeypatch, cache_case, device_source
     from nestcorr.nestcorr import NestcorrFastFootprint
     from nestcorr.select_pairs import select_pairs
 
-    from euclid_multiprobe_deeplss_training import dataloaders
+    from euclid_multiprobe_deeplss_training.loaders import dataloaders
 
     binning = "standard" if cache_case.startswith("standard") else "angular"
     neighbour_distance = 1 if cache_case == "standard_nd1" else 2

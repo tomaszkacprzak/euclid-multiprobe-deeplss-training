@@ -8,7 +8,7 @@ pytest.importorskip("healpy")
 pytest.importorskip("incremental_pca_torch")
 
 from euclid_multiprobe_deeplss_training.networks.corrs_pca import (  # noqa: E402
-    CorrPCA,
+    CorrsPCA,
     RunningIncrementalPCA,
 )
 
@@ -97,7 +97,7 @@ def test_corr_pca_is_parameter_free() -> None:
 
 def test_corr_pca_end_to_end_training_and_eval() -> None:
     pytest.importorskip("nestcorr")
-    from euclid_multiprobe_deeplss_training.networks.mse_loss import MSEModel
+    from euclid_multiprobe_deeplss_training.networks.losses import MSEModel
 
     torch.manual_seed(0)
     model = _build_small_corr_pca()
@@ -145,12 +145,12 @@ def test_corr_pca_end_to_end_training_and_eval() -> None:
         assert torch.allclose(restored(maps, weights), first)
 
 
-def _build_small_corr_pca(batch_size: int = 4, embed_dim: int = 3) -> CorrPCA:
+def _build_small_corr_pca(batch_size: int = 4, embed_dim: int = 3) -> CorrsPCA:
     from nestcorr.generate_pairs import generate_pairs
 
     indices = np.arange(12)
     pairs_filename = generate_pairs(1, _tmp_pairs_path(), nd=1)
-    return CorrPCA(
+    return CorrsPCA(
         batch_size=batch_size,
         indices=indices,
         nside=2,

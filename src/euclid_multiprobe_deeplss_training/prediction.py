@@ -35,7 +35,7 @@ def predict(
     device: torch.device | str | None = None,
 ) -> Path:
     """Predict every example from the validation split and write an HDF5 file."""
-    from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
+    from euclid_multiprobe_deeplss_training.loaders.dataloaders import OntheflyPipeline
 
     evaluation_batch_size = config.training['batch_size'] if batch_size is None else batch_size
     if evaluation_batch_size <= 0:
@@ -60,11 +60,12 @@ def predict(
         webds_pattern=config.training['records_pattern'],
         batch_size=evaluation_batch_size,
         physics_model=physics_model,
-        downsampler=None,
-        smoother=None,
         num_workers=config.training['num_workers'],
         validation=True,
         device=device,
+        # The training seed selects the validation files; another seed would
+        # predict on files the model was trained on.
+        seed=config.training.get('seed'),
     )
 
     encoder = build_encoder(

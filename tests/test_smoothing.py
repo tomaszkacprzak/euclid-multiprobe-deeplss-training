@@ -4,7 +4,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 hp = pytest.importorskip("healpy")
-NestChannelScalecut = pytest.importorskip("euclid_multiprobe_deeplss_training.networks.smoothing").NestChannelScalecut
+NestChannelScalecut = pytest.importorskip("euclid_multiprobe_deeplss_training.smoothers.smoothing").NestChannelScalecut
 
 
 def test_scalecut_sum_preserves_channels_with_expected_resolution() -> None:

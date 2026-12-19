@@ -20,7 +20,7 @@ from torch.utils.data import DataLoader
 
 from euclid_multiprobe_deeplss_training.utils import logger
 from euclid_multiprobe_deeplss_training.utils.distances import smoothing_sigma
-from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
+from euclid_multiprobe_deeplss_training.loaders.dataloaders import OntheflyPipeline
 from euclid_multiprobe_deeplss_training.physics.smoothers import load_smoother
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
