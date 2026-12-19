@@ -13,7 +13,10 @@ model name to its checkpoint file. All checkpoints must have the same step.
 If the resume path or any model checkpoint is missing, a warning is logged
 and all models start from scratch, using the normal fresh-run output cleanup.
 As in the single-model trainer, ``max_steps`` counts steps in this invocation
-and resuming does not restore the iterable dataset position.
+and resuming does not restore the iterable dataset position. The train/validation
+file split and the shard order come from ``training.seed``, so they are the
+same in every invocation. Training-set diagnostics read from their own loader
+so that they never touch the stream the training loop consumes.
 Losses are averaged over reporting windows and across ranks every 10 global
 steps. Windows span epochs; after resuming they contain only new steps, and
 an unfinished final window is not recorded. Tensor statistics are logged at
@@ -339,8 +342,13 @@ def _save_checkpoints(states: Mapping[str, _ModelState], step: int, *, include_s
             state.run.log({"Checkpoint/saved": 1, "Checkpoint/path": str(paths[-1]), "step": step}, step=step)
 
 
-def _validate_models(states, loader_validation, loader_training, physics_model, device, step, num_examples):
-    """Run shared validation and the optional W&B training diagnostics."""
+def _validate_models(states, loader_validation, loader_training_eval, physics_model, device, step, num_examples):
+    """Run shared validation and the optional W&B training diagnostics.
+
+    ``loader_training_eval`` must not be the loader the training loop iterates:
+    with persistent workers, iterating a DataLoader again resets its one shared
+    iterator, which would restart the training stream at every validation.
+    """
     validation_paths = {
         name: single._evaluation_predictions_path(state.config, step) if state.checkpoint_dir is not None else None
         for name, state in states.items()
@@ -359,7 +367,7 @@ def _validate_models(states, loader_validation, loader_training, physics_model, 
     }
     if logged_states:
         evaluate(
-            {name: state.model_loss for name, state in logged_states.items()}, loader_training, device,
+            {name: state.model_loss for name, state in logged_states.items()}, loader_training_eval, device,
             num_examples=num_examples, predictions_paths=training_paths,
         )
     for name, state in states.items():
@@ -455,9 +463,16 @@ def train(
             "physics_model": physics_model,
             "device": device,
             "num_workers": settings["num_workers"],
+            # One seed for every loader: the training and validation loaders
+            # then draw the same file permutation (disjoint split), and every
+            # rank and every resumed invocation sees the same split and order.
+            "seed": settings.get("seed"),
         }
         loader_training = OntheflyPipeline(**loader_kwargs)
         loader_validation = OntheflyPipeline(**loader_kwargs, validation=True)
+        # Separate loader for training-set diagnostics. Its workers start only
+        # when it is first iterated, so it costs nothing if W&B is off.
+        loader_training_eval = OntheflyPipeline(**loader_kwargs, infer_shapes=False)
 
         restored_steps = {}
         for name, model_config in configs.items():
@@ -682,7 +697,7 @@ def train(
                     if settings["validation_every_steps"] and step % settings["validation_every_steps"] == 0:
                         if single._is_main_process():
                             _validate_models(
-                                states, loader_validation, loader_training, physics_model, device,
+                                states, loader_validation, loader_training_eval, physics_model, device,
                                 step, settings["num_validation_examples"],
                             )
                         # Other ranks must not start DDP forwards while rank zero
