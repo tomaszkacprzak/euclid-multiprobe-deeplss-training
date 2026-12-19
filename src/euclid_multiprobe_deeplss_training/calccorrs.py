@@ -86,7 +86,7 @@ def calccorrs(
     else:
         LOGGER.info(f"Using existing output directory {output_dir}")
 
-    from .dataloaders import OntheflyPipeline
+    from .loaders.dataloaders import OntheflyPipeline
 
     requested_device = device if device is not None else correlation_config.get("device", config.training.get("device"))
     run_device = torch.device(requested_device or ("cuda" if torch.cuda.is_available() else "cpu"))

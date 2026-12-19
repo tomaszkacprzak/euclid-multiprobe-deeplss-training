@@ -12,8 +12,8 @@ import torch.nn.functional as F
 from torchebm.core import BaseModel
 from tqdm import tqdm
 
-from .likelihood.likelihood_base import LikelihoodBase
-from .utils.logger import get_logger
+from ..likelihood.likelihood_base import LikelihoodBase
+from ..utils.logger import get_logger
 
 LOGGER = get_logger(__file__)
 

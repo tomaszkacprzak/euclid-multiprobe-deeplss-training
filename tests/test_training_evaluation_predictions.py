@@ -5,7 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 h5py = pytest.importorskip("h5py")
 
-from euclid_multiprobe_deeplss_training.networks.mse_loss import MSEModel
+from euclid_multiprobe_deeplss_training.networks.losses import MSEModel
 from euclid_multiprobe_deeplss_training.training import evaluate
 
 

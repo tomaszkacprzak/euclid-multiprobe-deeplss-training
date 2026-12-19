@@ -9,7 +9,7 @@ from typing import Any
 
 import torch
 
-from euclid_multiprobe_deeplss_training.dataloaders import OntheflyPipeline
+from euclid_multiprobe_deeplss_training.loaders.dataloaders import OntheflyPipeline
 from euclid_multiprobe_deeplss_training.networks.builder import build_encoder, build_loss
 
 from .training import iter_tensors, load_physics_model_class

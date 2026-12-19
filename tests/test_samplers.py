@@ -10,7 +10,7 @@ np = pytest.importorskip("numpy")
 pytest.importorskip("torchebm")
 
 from euclid_multiprobe_deeplss_training.likelihood.likelihood_mdn import GaussianMixtureMDN  # noqa: E402
-from euclid_multiprobe_deeplss_training.samplers import BaseBatchSampler, ConditionalLikelihoodEnergy  # noqa: E402
+from euclid_multiprobe_deeplss_training.samplers.samplers import BaseBatchSampler, ConditionalLikelihoodEnergy  # noqa: E402
 
 
 class QuadraticLikelihood(GaussianMixtureMDN):
