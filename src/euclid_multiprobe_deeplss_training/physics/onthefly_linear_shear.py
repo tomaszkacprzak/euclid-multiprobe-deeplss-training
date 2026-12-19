@@ -436,18 +436,25 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
         return inputs_smoothed
 
     def apply_normalizations(self, inputs, weights):
+        """
+        Apply the normalizations to the inputs:
+        For shear, remove mean. 
+        For clustering, convert to density contrast.
+        Sets the zero-weight pixel back to zero.
+        """
         
         # first 6 maps are lensing, subtract the mean
         # complex * scalar should work
         for i in range(0,6):
             weighted_mean = torch.sum(inputs[i] * weights[i], -1, keepdim=True) / torch.sum(weights[i], -1, keepdim=True) 
             inputs[i] = inputs[i]  - weighted_mean
+            inputs[i] = torch.where(weights[i] == 0, 0, inputs[i])
             if LOGGER.isEnabledFor(logger.logging.DEBUG):
                 sum_val0 = ((inputs[i]==0) & (weights[i]>0)).sum()
                 sum_valid = (weights[i]>0).sum()
-                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i].real):0.5f} {torch.mean(inputs[i].imag):0.5f} \
-                                 min={torch.min(inputs[i].real):0.5f} {torch.min(inputs[i].imag):0.5f} \
-                                 max={torch.max(inputs[i].real):0.5f} {torch.max(inputs[i].imag):0.5f} \
+                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i].real[inputs[i].real!=0]): 0.5f} {torch.mean(inputs[i].imag[inputs[i].imag!=0]): 0.5f} \
+                                 min={torch.min(inputs[i].real[inputs[i].real!=0]): 0.5f} {torch.min(inputs[i].imag[inputs[i].imag!=0]): 0.5f} \
+                                 max={torch.max(inputs[i].real[inputs[i].real!=0]): 0.5f} {torch.max(inputs[i].imag[inputs[i].imag!=0]): 0.5f} \
                                  num(0, valid)={sum_val0}/{sum_valid}')
         
        
@@ -456,16 +463,15 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
             
             weighted_mean = torch.sum(inputs[i] * weights[i], -1, keepdim=True) / torch.sum(weights[i], -1, keepdim=True) 
             inputs[i] = inputs[i] / weighted_mean - 1
+            inputs[i] = torch.where(weights[i] == 0, 0, inputs[i])
             if LOGGER.isEnabledFor(logger.logging.DEBUG):
                 sum_draw0 = ((inputs[i]==-1) & (weights[i]>0)).sum()
                 sum_valid = (weights[i]>0).sum()
-                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i]):0.5f} \
-                                min={torch.min(inputs[i]):0.5f} \
-                                max={torch.max(inputs[i]):0.5f}  \
+                LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(inputs[i][inputs[i]!=0]): 0.5f} \
+                                min={torch.min(inputs[i][inputs[i]!=0]): 0.5f} \
+                                max={torch.max(inputs[i][inputs[i]!=0]): 0.5f}  \
                                 num(-1, valid)={sum_draw0}/{sum_valid}')
 
-                
-        
             
 
         return inputs
