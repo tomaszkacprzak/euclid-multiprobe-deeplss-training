@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from euclid_multiprobe_deeplss_training.optimizer_recipes import (
+    WarmupCosineLR,
     build_optimizer_scheduler,
     resolve_optimizer_config,
 )
@@ -57,6 +58,52 @@ def test_cosine_schedule_recipe_decays_learning_rate() -> None:
         next_lr <= current_lr + 1e-12
         for current_lr, next_lr in zip(learning_rates, learning_rates[1:], strict=False)
     )
+
+
+def test_warmup_cosine_recipe_warms_up_then_decays_to_eta_min() -> None:
+    optimizer, scheduler = build_optimizer_scheduler(
+        "warmup_cosine",
+        {
+            "learning_rate": 1e-3,
+            "weight_decay": 2e-4,
+            "warmup_steps": 5,
+            "total_steps": 15,
+            "eta_min": 1e-5,
+        },
+        _trainable_parameters(),
+    )
+
+    assert isinstance(optimizer, torch.optim.AdamW)
+    assert isinstance(scheduler, WarmupCosineLR)
+    assert optimizer.param_groups[0]["weight_decay"] == pytest.approx(2e-4)
+    learning_rates = []
+    for _ in range(15):
+        optimizer.step()
+        scheduler.step()
+        learning_rates.append(optimizer.param_groups[0]["lr"])
+    assert learning_rates[:5] == sorted(learning_rates[:5])
+    assert learning_rates[4] == pytest.approx(1e-3)
+    assert learning_rates[-1] == pytest.approx(1e-5, abs=1e-12)
+    assert all(
+        next_lr <= current_lr + 1e-12
+        for current_lr, next_lr in zip(learning_rates[4:], learning_rates[5:], strict=False)
+    )
+
+
+@pytest.mark.parametrize(
+    "recipe_args",
+    [
+        {"learning_rate": 1e-3},
+        {"learning_rate": 1e-3, "t_max": 10},
+        {"learning_rate": 1e-3, "warmup_steps": 0, "t_max": 10},
+        {"learning_rate": 1e-3, "warmup_steps": 10, "t_max": 10},
+        {"learning_rate": 1e-3, "warmup_steps": 5, "t_max": 10, "eta_min": 1e-2},
+        {"learning_rate": 1e-3, "warmup_steps": 5, "t_max": 10, "unknown": 1},
+    ],
+)
+def test_warmup_cosine_recipe_arg_validation_rejects_bad_configurations(recipe_args) -> None:
+    with pytest.raises((TypeError, ValueError)):
+        build_optimizer_scheduler("warmup_cosine", recipe_args, _trainable_parameters())
 
 
 @pytest.mark.parametrize(

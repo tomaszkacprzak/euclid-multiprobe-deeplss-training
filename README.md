@@ -369,9 +369,11 @@ Optimizers are configured with an `optimizer` block containing a `recipe` and
 entry. The `basic` recipe uses AdamW with a constant learning rate and accepts
 `learning_rate` and `weight_decay` (default `1e-4`). The `cosine_schedule`
 recipe additionally accepts `t_max` (cosine decay length in optimizer steps) and
-`eta_min` (default `0`). Legacy `learning_rate` settings map to the `basic`
-recipe. Optimizer and scheduler state are stored in checkpoints and restored on
-resume.
+`eta_min` (default `0`). The `warmup_cosine` recipe linearly warms up the
+learning rate over `warmup_steps` optimizer steps and then cosine-anneals it to
+`eta_min` over `total_steps` (aliases `t_max`, `max_steps` or `T_max`).
+Legacy `learning_rate` settings map to the `basic` recipe. Optimizer and
+scheduler state are stored in checkpoints and restored on resume.
 
 | Additional argument | Meaning / default |
 | --- | --- |

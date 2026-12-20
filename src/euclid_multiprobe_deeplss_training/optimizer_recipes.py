@@ -81,6 +81,105 @@ def _positive_int(value: Any, name: str, recipe: str) -> int:
     return result
 
 
+class WarmupCosineLR(torch.optim.lr_scheduler.LRScheduler):
+    """Linear learning-rate warmup followed by cosine annealing.
+
+    During the first ``warmup_steps`` scheduler steps the learning rate rises
+    linearly from ``learning_rate / warmup_steps`` to ``learning_rate``.  It
+    then decays following a cosine curve from ``learning_rate`` to ``eta_min``
+    over the remaining steps up to ``total_steps``, and stays at ``eta_min``
+    afterwards.
+    """
+
+    def __init__(
+        self,
+        optimizer: torch.optim.Optimizer,
+        warmup_steps: int,
+        total_steps: int | None = None,
+        eta_min: float = 0.0,
+        last_epoch: int = -1,
+        *,
+        t_max: int | None = None,
+        max_steps: int | None = None,
+        T_max: int | None = None,
+        min_lr: float | None = None,
+        min_learning_rate: float | None = None,
+    ) -> None:
+        total_candidates = [
+            (name, value)
+            for name, value in (
+                ("total_steps", total_steps),
+                ("t_max", t_max),
+                ("max_steps", max_steps),
+                ("T_max", T_max),
+            )
+            if value is not None
+        ]
+        if not total_candidates:
+            raise ValueError(
+                "WarmupCosineLR requires 'total_steps' (or an equivalent alias such as 't_max')."
+            )
+        if len(total_candidates) > 1:
+            raise ValueError(
+                "WarmupCosineLR received conflicting total-step arguments "
+                f"{[name for name, _ in total_candidates]}; use only one of them."
+            )
+        total_steps = total_candidates[0][1]
+
+        min_lr_candidates = [
+            (name, value)
+            for name, value in (
+                ("eta_min", eta_min if eta_min != 0.0 else None),
+                ("min_lr", min_lr),
+                ("min_learning_rate", min_learning_rate),
+            )
+            if value is not None
+        ]
+        if len(min_lr_candidates) > 1:
+            raise ValueError(
+                "WarmupCosineLR received conflicting minimum-learning-rate arguments "
+                f"{[name for name, _ in min_lr_candidates]}; use only one of them."
+            )
+        if min_lr_candidates:
+            eta_min = min_lr_candidates[0][1]
+
+        self.warmup_steps = _positive_int(warmup_steps, "warmup_steps", "warmup_cosine")
+        self.total_steps = _positive_int(total_steps, "total_steps", "warmup_cosine")
+        if self.warmup_steps >= self.total_steps:
+            raise ValueError(
+                "warmup_steps for WarmupCosineLR must be smaller than total_steps."
+            )
+        self.eta_min = float(eta_min)
+        if not math.isfinite(self.eta_min) or self.eta_min < 0.0:
+            raise ValueError("eta_min for WarmupCosineLR must be non-negative.")
+
+        super().__init__(optimizer, last_epoch=last_epoch)
+
+        if any(self.eta_min > float(base_lr) for base_lr in self.base_lrs):
+            raise ValueError("eta_min for WarmupCosineLR cannot exceed the initial learning rate.")
+
+    def get_lr(self) -> list[float]:
+        if not self._get_lr_called_within_step:
+            LOGGER.warning(
+                "To get the last learning rate computed by the scheduler, "
+                "please use `get_last_lr()`."
+            )
+
+        step = self.last_epoch
+        learning_rates = []
+        for base_lr in self.base_lrs:
+            base_lr = float(base_lr)
+            if step < self.warmup_steps:
+                learning_rate = base_lr * (step + 1) / self.warmup_steps
+            else:
+                progress = (step - self.warmup_steps) / (self.total_steps - self.warmup_steps)
+                progress = min(max(progress, 0.0), 1.0)
+                cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
+                learning_rate = self.eta_min + (base_lr - self.eta_min) * cosine
+            learning_rates.append(learning_rate)
+        return learning_rates
+
+
 def _basic_recipe(
     parameters: Iterable[torch.nn.Parameter],
     recipe_args: Mapping[str, Any] | None,
@@ -142,9 +241,80 @@ def _cosine_schedule_recipe(
     return optimizer, scheduler
 
 
+def _warmup_cosine_recipe(
+    parameters: Iterable[torch.nn.Parameter],
+    recipe_args: Mapping[str, Any] | None,
+) -> tuple[torch.optim.Optimizer, torch.optim.lr_scheduler.LRScheduler]:
+    """AdamW with a linear warmup followed by cosine-annealing schedule.
+
+    ``warmup_steps`` is the number of optimizer steps used to linearly ramp the
+    learning rate up to ``learning_rate``.  ``total_steps`` (with aliases
+    ``t_max``, ``max_steps`` and ``T_max``) is the total number of steps after
+    which the learning rate reaches ``eta_min`` (aliases ``min_lr`` and
+    ``min_learning_rate``; default zero).
+    """
+    allowed = {
+        "learning_rate", "weight_decay",
+        "warmup_steps", "warmup_step", "warmup_iters", "warmup",
+        "total_steps", "t_max", "max_steps", "T_max",
+        "eta_min", "min_learning_rate", "min_lr",
+    }
+    args = _validated_args("warmup_cosine", recipe_args, allowed)
+    learning_rate, weight_decay = _optimizer_args(args, "warmup_cosine")
+
+    warmup_value = _resolve_alias(
+        args, ("warmup_steps", "warmup_step", "warmup_iters", "warmup"), "warmup_cosine",
+    )
+    if warmup_value is _MISSING:
+        raise ValueError(
+            "Optimizer recipe 'warmup_cosine' requires 'warmup_steps' in recipe_args."
+        )
+    warmup_steps = _positive_int(warmup_value, "warmup_steps", "warmup_cosine")
+
+    total_value = _resolve_alias(
+        args, ("total_steps", "t_max", "max_steps", "T_max"), "warmup_cosine",
+    )
+    if total_value is _MISSING:
+        raise ValueError(
+            "Optimizer recipe 'warmup_cosine' requires 'total_steps' in recipe_args "
+            "(the total number of steps for the warmup and cosine decay)."
+        )
+    total_steps = _positive_int(total_value, "total_steps", "warmup_cosine")
+    if warmup_steps >= total_steps:
+        raise ValueError(
+            "warmup_steps for optimizer recipe 'warmup_cosine' must be smaller than total_steps."
+        )
+
+    eta_min_value = _resolve_alias(
+        args, ("eta_min", "min_learning_rate", "min_lr"), "warmup_cosine",
+    )
+    eta_min = 0.0 if eta_min_value is _MISSING else float(eta_min_value)
+    if not math.isfinite(eta_min) or eta_min < 0.0:
+        raise ValueError("eta_min for optimizer recipe 'warmup_cosine' must be non-negative.")
+    if eta_min > learning_rate:
+        raise ValueError("eta_min for optimizer recipe 'warmup_cosine' cannot exceed learning_rate.")
+
+    optimizer = torch.optim.AdamW(parameters, lr=learning_rate, weight_decay=weight_decay)
+    scheduler = WarmupCosineLR(
+        optimizer,
+        warmup_steps=warmup_steps,
+        total_steps=total_steps,
+        eta_min=eta_min,
+    )
+
+    LOGGER.info(
+        f"WarmupCosineLR scheduler created with warmup_steps={warmup_steps}, "
+        f"total_steps={total_steps}, eta_min={eta_min}, "
+        f"learning_rate={learning_rate}, weight_decay={weight_decay}"
+    )
+
+    return optimizer, scheduler
+
+
 OPTIMIZER_RECIPES: dict[str, OptimizerRecipe] = {
     "basic": _basic_recipe,
     "cosine_schedule": _cosine_schedule_recipe,
+    "warmup_cosine": _warmup_cosine_recipe,
 }
 
 _OPTIMIZER_CONFIG_KEYS = {"recipe", "recipe_args"}
