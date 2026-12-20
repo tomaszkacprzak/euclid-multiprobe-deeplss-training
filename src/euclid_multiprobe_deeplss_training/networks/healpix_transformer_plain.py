@@ -299,4 +299,5 @@ class HealpixPlainVisionTransformer(BaseNetwork):
 
     def forward(self, x, w=None):
         """Predict the targets from the unweighted maps; ``w`` is accepted for the shared interface."""
+
         return self.trainable_sequence(stack_channels(x))

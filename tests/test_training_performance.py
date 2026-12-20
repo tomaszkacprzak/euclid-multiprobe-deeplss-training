@@ -8,8 +8,28 @@ import pytest
 import torch
 from torch import nn
 
-from euclid_multiprobe_deeplss_training import dataloaders, training
+from euclid_multiprobe_deeplss_training import training
+from euclid_multiprobe_deeplss_training.loaders import dataloaders
 from euclid_multiprobe_deeplss_training.networks import builder
+
+
+class _PersistentWorkerStream:
+    """Batch indices 0, 1, 2, ... served like a loader with persistent workers.
+
+    Such a loader has one iterator, and a new pass resets it: a pass that is
+    still running continues from the restarted stream. test_dataloaders checks
+    this against OntheflyPipeline itself.
+    """
+
+    def __init__(self, length=1200):
+        self.length = length
+        self.position = 0
+
+    def __iter__(self):
+        self.position = 0
+        while self.position < self.length:
+            self.position += 1
+            yield self.position - 1
 
 
 @pytest.fixture
@@ -17,7 +37,7 @@ def training_harness(monkeypatch):
     """Exercise the actual loop, AdamW and MSE without survey data or W&B."""
     torch.manual_seed(73)
     records = SimpleNamespace(
-        step=0, runs=[], physics=[], losses=[], reductions=[], logs=[],
+        step=0, runs=[], physics=[], loaders=[], losses=[], reductions=[], logs=[],
         io_steps=[], tensor_steps=[], gradient_steps=[], histogram_steps=[],
     )
 
@@ -38,13 +58,20 @@ def training_harness(monkeypatch):
     class Pipeline:
         num_pixels = 2
 
-        def __init__(self, *, physics_model, validation=False, **_kwargs):
+        def __init__(self, *, physics_model, validation=False, infer_shapes=True, **_kwargs):
             self.physics_model = physics_model
-            self.validation = validation
+            # The trainer builds the training stream, the validation loader and
+            # a training-split loader for the W&B diagnostics, the only one that
+            # skips shape inference. Only the training stream counts steps.
+            self.role = "validation" if validation else "training" if infer_shapes else "training_eval"
+            self.batches = _PersistentWorkerStream()
+            self.batch_indices = []
+            records.loaders.append(self)
 
         def __iter__(self):
-            for batch_index in range(1200):
-                if not self.validation:
+            for batch_index in self.batches:
+                self.batch_indices.append(batch_index)
+                if self.role == "training":
                     records.step += 1
                 with torch.no_grad():
                     maps, weights, targets = self.physics_model(batch_index)
@@ -167,6 +194,27 @@ def test_reports_window_mean_loss_at_the_logging_cadence(training_harness):
     assert [step for _value, step in logged] == report_steps
     assert [value for value, _step in logged] == pytest.approx(expected, rel=1e-5)
     assert run.finished
+    assert [loader.role for loader in records.loaders] == ["training", "validation", "training_eval"]
+
+
+def test_training_diagnostics_do_not_restart_the_training_stream(training_harness):
+    """Validation must not restart the stream the training loop consumes.
+
+    The W&B training-set diagnostics used to evaluate on the training loader.
+    With persistent workers that reset its iterator at every validation, so
+    each job trained on the start of the stream again and again.
+    """
+    records, config = training_harness
+    config["training"].update(validation_every_steps=5, max_steps=23, num_validation_examples=4)
+
+    result = training.train(config, device="cpu")
+
+    loaders = {loader.role: loader for loader in records.loaders}
+    assert result["step"] == 23
+    # The training loop reads one unbroken pass ...
+    assert loaders["training"].batch_indices == list(range(23))
+    # ... while the diagnostics read two batches at each of the four validations.
+    assert loaders["training_eval"].batch_indices == [0, 1] * 4
 
 
 def test_logs_per_parameter_residual_std_at_validation(training_harness):

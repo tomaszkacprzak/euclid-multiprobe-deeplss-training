@@ -714,14 +714,25 @@ def train(
     def get_loaders(**kwargs):
         loader_training = OntheflyPipeline(**kwargs)
         loader_validation = OntheflyPipeline(**kwargs, validation=True)
-        return loader_training, loader_validation
+        # Training-set diagnostics need their own loader: with persistent
+        # workers, iterating ``loader_training`` again would reset the iterator
+        # the training loop consumes and restart its stream at every validation.
+        # Its workers start only when it is first iterated.
+        loader_training_eval = OntheflyPipeline(**kwargs, infer_shapes=False)
+        return loader_training, loader_validation, loader_training_eval
 
 
-    loader_training, loader_validation = get_loaders(webds_pattern=config.training['records_pattern'],
-                                                     batch_size=config.training['batch_size'],
-                                                     physics_model=physics_model,
-                                                     device=device,
-                                                     num_workers=config.training['num_workers'])
+    # One seed for every loader: the training and validation loaders then draw
+    # the same file permutation (disjoint split), and every rank and every
+    # resumed invocation sees the same split and shard order.
+    loader_training, loader_validation, loader_training_eval = get_loaders(
+        webds_pattern=config.training['records_pattern'],
+        batch_size=config.training['batch_size'],
+        physics_model=physics_model,
+        device=device,
+        num_workers=config.training['num_workers'],
+        seed=config.training.get('seed'),
+    )
 
     #
     # Build encoder neural network
@@ -1023,7 +1034,7 @@ def train(
                         if run is not None:
                             evaluate(
                                 model_loss_eval,
-                                loader_training,
+                                loader_training_eval,
                                 device,
                                 num_examples=config.training['num_validation_examples'],
                                 predictions_path=training_predictions_path,

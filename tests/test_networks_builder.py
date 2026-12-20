@@ -52,7 +52,7 @@ def test_build_encoder_supports_corrs_transformer(monkeypatch) -> None:
     }
 
 
-def test_build_encoder_supports_corr_pca(monkeypatch) -> None:
+def test_build_encoder_supports_corrs_pca(monkeypatch) -> None:
     pytest.importorskip("torch")
 
     from euclid_multiprobe_deeplss_training.networks.builder import build_encoder
@@ -66,12 +66,12 @@ def test_build_encoder_supports_corr_pca(monkeypatch) -> None:
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    fake_module.CorrPCA = FakeCorrPCA
+    fake_module.CorrsPCA = FakeCorrPCA
     monkeypatch.setitem(sys.modules, fake_module.__name__, fake_module)
     physics_model = types.SimpleNamespace(maps_spins=[0, 2])
 
     model = build_encoder(
-        "corr_pca",
+        "corrs_pca",
         num_input_maps=2,
         embed_dim=7,
         nside=8,
@@ -98,14 +98,14 @@ def test_build_encoder_supports_corr_pca(monkeypatch) -> None:
     }
 
 
-def test_build_encoder_supports_nested_transformer(monkeypatch) -> None:
+def test_build_encoder_supports_nested_transformer_hierarchical(monkeypatch) -> None:
     pytest.importorskip("torch")
 
     from euclid_multiprobe_deeplss_training.networks.builder import build_encoder
 
     captured = {}
     fake_module = types.ModuleType(
-        "euclid_multiprobe_deeplss_training.networks.healpix_transformer"
+        "euclid_multiprobe_deeplss_training.networks.healpix_transformer_hierarchical"
     )
 
     class FakeTransformer:
@@ -117,7 +117,7 @@ def test_build_encoder_supports_nested_transformer(monkeypatch) -> None:
     physics_model = types.SimpleNamespace(maps_spins=[0, 2])
 
     model = build_encoder(
-        "nested_transformer",
+        "nested_transformer_hierarchical",
         num_input_maps=3,
         embed_dim=64,
         nside=512,

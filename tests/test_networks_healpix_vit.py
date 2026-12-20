@@ -9,11 +9,11 @@ torch = pytest.importorskip("torch")
 hp = pytest.importorskip("healpy")
 
 from euclid_multiprobe_deeplss_training.networks.builder import build_encoder, build_loss  # noqa: E402
-from euclid_multiprobe_deeplss_training.networks.healpix_transformer import (  # noqa: E402
-    HealpixVisionTransformer,
+from euclid_multiprobe_deeplss_training.networks.healpix_transformer_plain import (  # noqa: E402
+    HealpixPlainVisionTransformer,
     nested_windows_to_patches,
 )
-from euclid_multiprobe_deeplss_training.networks.mse_loss import MSEHead, MSEIdentityHead  # noqa: E402
+from euclid_multiprobe_deeplss_training.networks.losses import MSEHead, MSEIdentityHead  # noqa: E402
 
 NSIDE = 32
 NUM_TOKENS = 24
@@ -22,7 +22,7 @@ SPINS = torch.tensor([2, 0])  # one complex and one scalar map: 3 channels
 NUM_TARGETS = 3
 
 
-def make_model(**kwargs) -> HealpixVisionTransformer:
+def make_model(**kwargs) -> HealpixPlainVisionTransformer:
     args = dict(
         batch_size=2,
         spins=SPINS,
@@ -36,7 +36,7 @@ def make_model(**kwargs) -> HealpixVisionTransformer:
         stem_channels=4,
     )
     args.update(kwargs)
-    return HealpixVisionTransformer(**args)
+    return HealpixPlainVisionTransformer(**args)
 
 
 def make_inputs(batch_size: int = 2) -> list:
@@ -117,7 +117,7 @@ def test_healpix_vit_rejects_indices_that_are_not_complete_windows(indices) -> N
 def test_build_encoder_supports_healpix_vit() -> None:
     physics_model = types.SimpleNamespace(maps_spins=SPINS, num_targets=NUM_TARGETS)
     model = build_encoder(
-        "healpix_vit",
+        "nested_transformer_plain",
         num_input_maps=2,
         embed_dim=64,
         nside=NSIDE,
@@ -128,7 +128,7 @@ def test_build_encoder_supports_healpix_vit() -> None:
         encoder_args={"dim": 16, "depth": 1, "num_heads": 2},
         physics_model=physics_model,
     )
-    assert isinstance(model, HealpixVisionTransformer)
+    assert isinstance(model, HealpixPlainVisionTransformer)
     assert model.trainable_input_shape == (2, len(INDICES), 3)
     assert model(make_inputs()).shape == (2, NUM_TARGETS)
 

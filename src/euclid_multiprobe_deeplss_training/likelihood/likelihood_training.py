@@ -28,7 +28,7 @@ def sample_posterior_metropolis_hastings(
     seed: int = 42,
 ) -> torch.Tensor:
     """Backward-compatible convenience wrapper for Metropolis--Hastings."""
-    from ..samplers import MetropolisHastingsBatchSampler
+    from ..samplers.samplers import MetropolisHastingsBatchSampler
 
     return MetropolisHastingsBatchSampler(
         model,
@@ -41,7 +41,7 @@ def sample_posterior_metropolis_hastings(
 
 def plot_posterior_samples(samples: torch.Tensor, theta_true: torch.Tensor):
     """Backward-compatible wrapper for the sampler histogram helper."""
-    from ..samplers import BaseBatchSampler
+    from ..samplers.samplers import BaseBatchSampler
 
     return BaseBatchSampler.plot_posterior_samples(samples, theta_true)
 
@@ -226,7 +226,7 @@ def train_likelihood(
 
         # Run the configured sampler. Metropolis--Hastings remains the default
         # so existing configuration files retain their previous behaviour.
-        from ..samplers import HamiltonianMonteCarloBatchSampler, MetropolisHastingsBatchSampler
+        from ..samplers.samplers import HamiltonianMonteCarloBatchSampler, MetropolisHastingsBatchSampler
 
         sampler_name = str(settings.get("mcmc_sampler", "metropolis_hastings")).lower().replace("-", "_")
         common_arguments = {
@@ -274,7 +274,7 @@ def train_likelihood(
 
 def plot_chain(samples: torch.Tensor):
     """Backward-compatible wrapper for the sampler chain-plot helper."""
-    from ..samplers import BaseBatchSampler
+    from ..samplers.samplers import BaseBatchSampler
 
     return BaseBatchSampler.plot_chain(samples)
 
