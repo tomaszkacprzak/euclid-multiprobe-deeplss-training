@@ -599,6 +599,7 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
 
         # scaler
         self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True)
+        self.scaler_map = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True)
 
         # flattener
         self.flattener = FlattenChannels()
@@ -621,7 +622,7 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
 
         # finalize trainable sequence
         self.trainable_sequence = nn.Sequential(
-            self.scaler,
+            # self.scaler,
             # self.flattener,
             self.transformer,
         )
@@ -675,6 +676,9 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         weights = torch.stack(weights, dim=-1).to(dtype=maps.real.dtype)
         if not self.weighted_correlations:
             weights = torch.ones_like(weights)
+
+        # scale maps to zero mean and unit variance (based on full training set)
+        maps = self.scaler_map(maps)
         
         # reshape for correlations
         maps = torch.movedim(maps, -1, 1).contiguous()  # -> (batch_size, num_channels, num_pixels)
@@ -693,5 +697,10 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
             :,
         ].transpose(1, 2)
 
+        # scale correlations (based on full training set)
+        correlations_unique = self.scaler(correlations_unique)
+
+        # trainable part 
         outputs = self.trainable_sequence(correlations_unique)
+
         return outputs

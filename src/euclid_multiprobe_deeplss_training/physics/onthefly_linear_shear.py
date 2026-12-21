@@ -184,7 +184,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
         shift_maps = 0.
         # scale shear up by 100x, and clustering down by 100x
-        scale_maps = torch.tensor([100.]*6 + [1./100.]*6 + [1./100.]*6, device=self.device)
+        #scale_maps = torch.tensor([100.]*6 + [1./100.]*6 + [1./100.]*6, device=self.device)
 
         list_min = torch.tensor([self.priors[p][0] for p in self.params], device=self.device, dtype=torch.float32)
         list_max = torch.tensor([self.priors[p][1] for p in self.params], device=self.device, dtype=torch.float32)
