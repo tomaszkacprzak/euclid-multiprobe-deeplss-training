@@ -599,7 +599,7 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
 
         # scaler
         self.scaler = RunningAvgStdScaler(num_channels=self.num_channel_pairs, per_sample=True)
-        self.scaler_map = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True)
+        # self.scaler_map = RunningAvgStdScaler(num_channels=self.num_channels, per_sample=True)
 
         # flattener
         self.flattener = FlattenChannels()
@@ -668,6 +668,29 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
             if weight.is_complex():
                 raise TypeError("Correlation weights must be real-valued.")
 
+
+        # scale scalar maps to density contrast
+        for i in range(len(maps)):
+
+            if self.spins[i] == 0: # scalar map
+
+                # convert to density contrast
+                weighted_mean = torch.sum(maps[i] * weights[i], -1, keepdim=True) / torch.sum(weights[i], -1, keepdim=True) # compute the weighted mean
+                maps[i] = maps[i] / weighted_mean.clamp_min(1e-6) - 1 # do density contrast, avoid division by zero
+                maps[i] = torch.where(weights[i] == 0, 0, maps[i]) # set zero-weight pixels to zero
+                if LOGGER.isEnabledFor(logger.logging.DEBUG):
+                    sum_draw0 = ((maps[i]==-1) & (weights[i]>0)).sum()
+                    sum_valid = (weights[i]>0).sum()
+                    LOGGER.debug(f'normalization channel {i:02d} mean={torch.mean(maps[i][maps[i]!=0]): 0.5f} \
+                                    min={torch.min(maps[i][maps[i]!=0]): 0.5f} \
+                                    max={torch.max(maps[i][maps[i]!=0]): 0.5f}  \
+                                    num(-1, valid)={sum_draw0}/{sum_valid}')
+
+            elif self.spins[i] == 2: # shear map
+
+                # do nothing for shear maps
+                pass 
+
         # if we have a spin2 channels, use everything as complex numbers
         if self.complex_input: # use scalar maps as complex numbers with real component (imag set to zero)
             maps = torch.stack([m.to(torch.complex64) for m in maps], dim=-1)
@@ -677,9 +700,7 @@ class ShiftedWindowTransformerCorrNetwork(nn.Module):
         if not self.weighted_correlations:
             weights = torch.ones_like(weights)
 
-        # scale maps to zero mean and unit variance (based on full training set)
-        maps = self.scaler_map(maps)
-        
+       
         # reshape for correlations
         maps = torch.movedim(maps, -1, 1).contiguous()  # -> (batch_size, num_channels, num_pixels)
         weights = torch.movedim(weights, -1, 1).contiguous()  # -> (batch_size, num_channels, num_pixels)

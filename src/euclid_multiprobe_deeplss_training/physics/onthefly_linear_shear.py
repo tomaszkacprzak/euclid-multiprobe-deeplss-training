@@ -57,7 +57,7 @@ class OntheflyPhysicsModelLinearShear(nn.Module):
 
     def __init__(self, conf, 
                  scalers=True,
-                 normalizations=True, 
+                 normalizations=False, 
                  seed=424344, 
                  num_samples_prior=1_000_000, 
                  device=None, 
