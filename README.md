@@ -371,7 +371,10 @@ entry. The `basic` recipe uses AdamW with a constant learning rate and accepts
 recipe additionally accepts `t_max` (cosine decay length in optimizer steps) and
 `eta_min` (default `0`). The `warmup_cosine` recipe linearly warms up the
 learning rate over `warmup_steps` optimizer steps and then cosine-anneals it to
-`eta_min` over `total_steps` (aliases `t_max`, `max_steps` or `T_max`).
+`eta_min` over `total_steps` (aliases `t_max`, `max_steps` or `T_max`); it
+holds at `eta_min` afterwards unless `oscillate: true` is set, in which case
+the cosine repeats between `eta_min` and `learning_rate` like
+`CosineAnnealingLR`.
 Legacy `learning_rate` settings map to the `basic` recipe. Optimizer and
 scheduler state are stored in checkpoints and restored on resume.
 

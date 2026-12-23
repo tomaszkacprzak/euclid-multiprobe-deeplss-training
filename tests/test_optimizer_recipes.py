@@ -90,6 +90,64 @@ def test_warmup_cosine_recipe_warms_up_then_decays_to_eta_min() -> None:
     )
 
 
+def test_warmup_cosine_recipe_holds_at_eta_min_by_default() -> None:
+    optimizer, scheduler = build_optimizer_scheduler(
+        "warmup_cosine",
+        {
+            "learning_rate": 1e-3,
+            "warmup_steps": 5,
+            "total_steps": 15,
+            "eta_min": 1e-5,
+        },
+        _trainable_parameters(),
+    )
+    assert scheduler.oscillate is False
+
+    for _ in range(40):
+        optimizer.step()
+        scheduler.step()
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(1e-5, abs=1e-12)
+
+
+def test_warmup_cosine_recipe_oscillate_true_matches_cosine_annealing_lr() -> None:
+    optimizer, scheduler = build_optimizer_scheduler(
+        "warmup_cosine",
+        {
+            "learning_rate": 1e-3,
+            "warmup_steps": 5,
+            "total_steps": 15,
+            "eta_min": 1e-5,
+            "oscillate": True,
+        },
+        _trainable_parameters(),
+    )
+    reference_optimizer, reference_scheduler = build_optimizer_scheduler(
+        "cosine_schedule",
+        {"learning_rate": 1e-3, "t_max": 10, "eta_min": 1e-5},
+        _trainable_parameters(),
+    )
+    assert isinstance(scheduler, WarmupCosineLR)
+    assert scheduler.oscillate is True
+
+    learning_rates = []
+    for _ in range(5):
+        optimizer.step()
+        scheduler.step()
+    for _ in range(35):
+        optimizer.step()
+        scheduler.step()
+        reference_optimizer.step()
+        reference_scheduler.step()
+        learning_rates.append(optimizer.param_groups[0]["lr"])
+        assert learning_rates[-1] == pytest.approx(
+            reference_optimizer.param_groups[0]["lr"], abs=1e-12,
+        )
+    # Two full cycles after warmup: min at total_steps, max at 2*total_steps-warmup_steps.
+    assert learning_rates[9] == pytest.approx(1e-5, abs=1e-12)
+    assert learning_rates[19] == pytest.approx(1e-3, abs=1e-12)
+    assert learning_rates[29] == pytest.approx(1e-5, abs=1e-12)
+
+
 @pytest.mark.parametrize(
     "recipe_args",
     [
@@ -98,6 +156,7 @@ def test_warmup_cosine_recipe_warms_up_then_decays_to_eta_min() -> None:
         {"learning_rate": 1e-3, "warmup_steps": 0, "t_max": 10},
         {"learning_rate": 1e-3, "warmup_steps": 10, "t_max": 10},
         {"learning_rate": 1e-3, "warmup_steps": 5, "t_max": 10, "eta_min": 1e-2},
+        {"learning_rate": 1e-3, "warmup_steps": 5, "t_max": 10, "oscillate": "yes"},
         {"learning_rate": 1e-3, "warmup_steps": 5, "t_max": 10, "unknown": 1},
     ],
 )

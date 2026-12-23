@@ -87,8 +87,11 @@ class WarmupCosineLR(torch.optim.lr_scheduler.LRScheduler):
     During the first ``warmup_steps`` scheduler steps the learning rate rises
     linearly from ``learning_rate / warmup_steps`` to ``learning_rate``.  It
     then decays following a cosine curve from ``learning_rate`` to ``eta_min``
-    over the remaining steps up to ``total_steps``, and stays at ``eta_min``
-    afterwards.
+    over the remaining steps up to ``total_steps``.  Afterwards, if
+    ``oscillate`` is ``False`` (the default), it stays at ``eta_min``; if
+    ``oscillate`` is ``True``, the cosine keeps running and the learning rate
+    oscillates between ``eta_min`` and ``learning_rate`` like
+    ``CosineAnnealingLR``.
     """
 
     def __init__(
@@ -99,6 +102,7 @@ class WarmupCosineLR(torch.optim.lr_scheduler.LRScheduler):
         eta_min: float = 0.0,
         last_epoch: int = -1,
         *,
+        oscillate: bool = False,
         t_max: int | None = None,
         max_steps: int | None = None,
         T_max: int | None = None,
@@ -152,6 +156,9 @@ class WarmupCosineLR(torch.optim.lr_scheduler.LRScheduler):
         self.eta_min = float(eta_min)
         if not math.isfinite(self.eta_min) or self.eta_min < 0.0:
             raise ValueError("eta_min for WarmupCosineLR must be non-negative.")
+        if not isinstance(oscillate, bool):
+            raise TypeError("oscillate for WarmupCosineLR must be a boolean.")
+        self.oscillate = oscillate
 
         super().__init__(optimizer, last_epoch=last_epoch)
 
@@ -173,7 +180,9 @@ class WarmupCosineLR(torch.optim.lr_scheduler.LRScheduler):
                 learning_rate = base_lr * (step + 1) / self.warmup_steps
             else:
                 progress = (step - self.warmup_steps) / (self.total_steps - self.warmup_steps)
-                progress = min(max(progress, 0.0), 1.0)
+                progress = max(progress, 0.0)
+                if not self.oscillate:
+                    progress = min(progress, 1.0)
                 cosine = 0.5 * (1.0 + math.cos(math.pi * progress))
                 learning_rate = self.eta_min + (base_lr - self.eta_min) * cosine
             learning_rates.append(learning_rate)
@@ -251,13 +260,15 @@ def _warmup_cosine_recipe(
     learning rate up to ``learning_rate``.  ``total_steps`` (with aliases
     ``t_max``, ``max_steps`` and ``T_max``) is the total number of steps after
     which the learning rate reaches ``eta_min`` (aliases ``min_lr`` and
-    ``min_learning_rate``; default zero).
+    ``min_learning_rate``; default zero).  With ``oscillate=True`` the cosine
+    repeats after ``total_steps`` instead of holding at ``eta_min``.
     """
     allowed = {
         "learning_rate", "weight_decay",
         "warmup_steps", "warmup_step", "warmup_iters", "warmup",
         "total_steps", "t_max", "max_steps", "T_max",
         "eta_min", "min_learning_rate", "min_lr",
+        "oscillate",
     }
     args = _validated_args("warmup_cosine", recipe_args, allowed)
     learning_rate, weight_decay = _optimizer_args(args, "warmup_cosine")
@@ -293,6 +304,9 @@ def _warmup_cosine_recipe(
         raise ValueError("eta_min for optimizer recipe 'warmup_cosine' must be non-negative.")
     if eta_min > learning_rate:
         raise ValueError("eta_min for optimizer recipe 'warmup_cosine' cannot exceed learning_rate.")
+    oscillate = args.get("oscillate", False)
+    if not isinstance(oscillate, bool):
+        raise TypeError("oscillate for optimizer recipe 'warmup_cosine' must be a boolean.")
 
     optimizer = torch.optim.AdamW(parameters, lr=learning_rate, weight_decay=weight_decay)
     scheduler = WarmupCosineLR(
@@ -300,11 +314,12 @@ def _warmup_cosine_recipe(
         warmup_steps=warmup_steps,
         total_steps=total_steps,
         eta_min=eta_min,
+        oscillate=oscillate,
     )
 
     LOGGER.info(
         f"WarmupCosineLR scheduler created with warmup_steps={warmup_steps}, "
-        f"total_steps={total_steps}, eta_min={eta_min}, "
+        f"total_steps={total_steps}, eta_min={eta_min}, oscillate={oscillate}, "
         f"learning_rate={learning_rate}, weight_decay={weight_decay}"
     )
 
